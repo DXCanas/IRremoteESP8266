@@ -80,6 +80,7 @@ void IRsend::sendArgo(const unsigned char data[], const uint16_t nbytes,
               kArgoBitMark, kArgoZeroSpace,
               _footermark, _gap,
               data, nbytes, kArgoFrequency, false, repeat, kDutyDefault);
+  flush();  // It ends with too short a gap for space() to send it.
 }
 
 

@@ -806,6 +806,7 @@ void IRsend::sendCoolix48(const uint64_t data, const uint16_t nbits,
               kCoolixBitMark, kCoolixZeroSpace,
               kCoolixBitMark, kCoolixMinGap,
               data, nbits, 38000, true, repeat, 33);
+  flush();  // It ends with too short a gap for space() to send it.
 }
 #endif  // SEND_COOLIX48
 

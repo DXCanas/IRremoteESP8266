@@ -62,6 +62,7 @@ void IRsend::sendTrotec(const unsigned char data[], const uint16_t nbytes,
     mark(kTrotecBitMark);
     space(kTrotecGapEnd);
   }
+  flush();  // It ends with too short a gap for space() to send it.
 }
 #endif  // SEND_TROTEC
 

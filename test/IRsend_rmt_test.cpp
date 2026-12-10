@@ -7,6 +7,8 @@
 #include "IRrecv.h"
 #include "IRsend.h"
 #include "IRutils.h"
+#include "IRrecv_test.h"
+#include "ir_Daikin.h"
 #include "gtest/gtest.h"
 
 #if !ENABLE_ESP32_RMT_USAGE
@@ -34,7 +36,8 @@ std::string frameStr(const RmtFrame &frame) {
 // i.e. All the frames joined, as a receiver can't see where one ended.
 bool decodeFrames(const std::vector<RmtFrame> &frames,
                   decode_results *results) {
-  static uint16_t rawbuf[kRawBuf];
+  const uint16_t kBufSize = 1000;
+  static uint16_t rawbuf[kBufSize];
   std::vector<uint32_t> durations;
   bool last_level = false;
   for (const RmtFrame &frame : frames)
@@ -56,16 +59,16 @@ bool decodeFrames(const std::vector<RmtFrame> &frames,
   results->address = 0;
   results->command = 0;
   results->repeat = false;
-  results->overflow = durations.size() >= kRawBuf;
+  results->overflow = durations.size() >= kBufSize;
   results->rawbuf = rawbuf;
   results->rawlen = 1;
   rawbuf[0] = 1;  // The gap before the message.
   for (uint32_t duration : durations) {
-    if (results->rawlen >= kRawBuf) break;
+    if (results->rawlen >= kBufSize) break;
     rawbuf[results->rawlen++] = std::min(duration / kRawTick,
                                          static_cast<uint32_t>(UINT16_MAX));
   }
-  IRrecv irrecv(kRmtTestPin);
+  IRrecv irrecv(kRmtTestPin, kBufSize);
   return irrecv.decode(results);
 }
 
@@ -125,11 +128,12 @@ TEST_F(TestRmtSend, SplitsLongDurations) {
   IRsend irsend(kRmtTestPin);
   irsend.begin();
   irsend.mark(10);
-  irsend.space(70000);
+  irsend.space(70000);  // A long space also sends what's queued.
   irsend.mark(UINT16_MAX);
   irsend.flush();
-  ASSERT_EQ(1, frames.size());
-  EXPECT_EQ("m10s32767s32767s4466m32767m32767m1", frameStr(frames[0]));
+  ASSERT_EQ(2, frames.size());
+  EXPECT_EQ("m10s32767s32767s4466", frameStr(frames[0]));
+  EXPECT_EQ("m32767m32767m1", frameStr(frames[1]));
 }
 
 TEST_F(TestRmtSend, SentMessageDecodes) {
@@ -142,4 +146,98 @@ TEST_F(TestRmtSend, SentMessageDecodes) {
   EXPECT_EQ(NEC, result.decode_type);
   EXPECT_EQ(kNECBits, result.bits);
   EXPECT_EQ(0x00FFE01F, result.value);
+}
+
+// e.g. A global IRsend, as in IRsendDemo.ino, must send each message when
+// it's complete, not only when it is destroyed.
+TEST_F(TestRmtSend, LongLivedSenderSendsEachMessage) {
+  IRsend irsend(kRmtTestPin);
+  irsend.begin();
+  decode_results result;
+  irsend.sendNEC(0x00FFE01F);
+  ASSERT_EQ(1, frames.size());  // The 4.5ms header space doesn't split it.
+  ASSERT_TRUE(decodeFrames({frames[0]}, &result));
+  EXPECT_EQ(0x00FFE01F, result.value);
+  irsend.sendNEC(0x00FF609F);
+  ASSERT_EQ(2, frames.size());
+  ASSERT_TRUE(decodeFrames({frames[1]}, &result));
+  EXPECT_EQ(0x00FF609F, result.value);
+}
+
+// Long gaps, e.g. between the sections of a message, are sent with what's
+// before them. The joined result must still be the whole message.
+TEST_F(TestRmtSend, SendsLongMessagesInSections) {
+  IRDaikinESP ac(kRmtTestPin);
+  ac.stateReset();
+  ac.setPower(true);
+  ac.setTemp(24);
+  IRsend irsend(kRmtTestPin);
+  irsend.begin();
+  irsend.sendDaikin(ac.getRaw());
+  EXPECT_LT(1, frames.size());
+  decode_results result;
+  ASSERT_TRUE(decodeFrames(frames, &result));
+  EXPECT_EQ(DAIKIN, result.decode_type);
+  EXPECT_EQ(kDaikinBits, result.bits);
+  EXPECT_STATE_EQ(ac.getRaw(), result.state, kDaikinBits);
+}
+
+TEST_F(TestRmtSend, SendRawSendsWhenDone) {
+  IRsend irsend(kRmtTestPin);
+  irsend.begin();
+  const uint16_t raw[3] = {9000, 4500, 560};
+  irsend.sendRaw(raw, 3, 38);
+  ASSERT_EQ(1, frames.size());
+  EXPECT_EQ("m9000s4500m560", frameStr(frames[0]));
+}
+
+TEST_F(TestRmtSend, DestructorSendsWhatIsLeft) {
+  {
+    IRsend irsend(kRmtTestPin);
+    irsend.begin();
+    irsend.mark(100);
+    irsend.space(200);
+    EXPECT_TRUE(frames.empty());
+  }
+  ASSERT_EQ(1, frames.size());
+  EXPECT_EQ("m100s200", frameStr(frames[0]));
+}
+
+// The carrier applies to the whole transmission, so changing it must first
+// send what was queued for the old one. Not changing it mustn't.
+TEST_F(TestRmtSend, CarrierChangeSendsWhatIsQueued) {
+  IRsend irsend(kRmtTestPin);
+  irsend.begin();
+  irsend.enableIROut(38000);
+  irsend.mark(100);
+  irsend.space(200);
+  irsend.enableIROut(38);  // Same frequency, just in kHz.
+  EXPECT_TRUE(frames.empty());
+  irsend.enableIROut(38000, 33);  // A new duty cycle.
+  ASSERT_EQ(1, frames.size());
+  irsend.mark(300);
+  irsend.enableIROut(40000, 33);  // A new frequency.
+  ASSERT_EQ(2, frames.size());
+  EXPECT_EQ("m300", frameStr(frames[1]));
+}
+
+TEST_F(TestRmtSend, CalibrateDoesNothing) {
+  IRsend irsend(kRmtTestPin);
+  irsend.begin();
+  EXPECT_EQ(0, irsend.calibrate());
+  irsend.flush();
+  EXPECT_TRUE(frames.empty());
+}
+
+// Messages that end with a short gap must still be sent when complete.
+TEST_F(TestRmtSend, ShortGapMessageIsSentWhenComplete) {
+  IRsend irsend(kRmtTestPin);
+  irsend.begin();
+  const uint8_t state[kArgoStateLength] = {
+      0xAC, 0xF5, 0x00, 0x24, 0x02, 0x00, 0x00, 0x00, 0x00, 0xAC, 0xD6, 0x01};
+  irsend.sendArgo(state);  // Ends with a 900us space.
+  ASSERT_EQ(1, frames.size());
+  decode_results result;
+  ASSERT_TRUE(decodeFrames(frames, &result));
+  EXPECT_EQ(ARGO, result.decode_type);
 }

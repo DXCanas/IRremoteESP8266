@@ -23,6 +23,10 @@ std::vector<std::vector<rmt_symbol_word_t>> _IRsend_rmt_unittest_frames;
 #endif  // UNIT_TEST
 // The longest duration (in RMT ticks, i.e. uSeconds) a half symbol can hold.
 const uint16_t kRmtMaxDuration = 0x7FFF;
+// Spaces (uSeconds) at least this long are a safe place to send what has been
+// queued so far: the space itself is sent too, so the short delay before the
+// next transmission starts only lengthens an already long gap.
+const uint32_t kRmtFlushGap = 10000;
 #endif  // ENABLE_ESP32_RMT_USAGE
 
 /// Constructor for an IRsend object.
@@ -80,6 +84,7 @@ void IRsend::begin() {
   ESP_ERROR_CHECK(rmt_new_copy_encoder(&encoder_config, &_rmt_copy_encoder));
   ESP_ERROR_CHECK(rmt_enable(_rmt_tx_chan));
   _is_rmt_driver_installed = true;
+  _rmt_carrier_duty = _dutycycle;
   _rmtApplyCarrier();
 #else
   pinMode(IRpin, OUTPUT);
@@ -169,8 +174,12 @@ void IRsend::enableIROut(uint32_t freq, uint8_t duty) {
   // Nr. of uSeconds the LED will be off per pulse.
   offTimePeriod = period - onTimePeriod;
 #if ENABLE_ESP32_RMT_USAGE
-  _rmt_carrier_hz = freq;
-  _rmtApplyCarrier();
+  if (freq != _rmt_carrier_hz || _dutycycle != _rmt_carrier_duty) {
+    flush();  // What's queued must be sent with the carrier it was made for.
+    _rmt_carrier_hz = freq;
+    _rmt_carrier_duty = _dutycycle;
+    _rmtApplyCarrier();
+  }
 #endif  // ENABLE_ESP32_RMT_USAGE
 }
 
@@ -269,6 +278,7 @@ void IRsend::space(uint32_t time) {
 #if ENABLE_ESP32_RMT_USAGE
   // Queue it for the RMT hardware to send. See flush().
   _rmtQueue(time, 0);
+  if (time >= kRmtFlushGap) flush();
 #else
   ledOff();
   if (time == 0) return;
@@ -283,7 +293,12 @@ void IRsend::space(uint32_t time) {
 ///  e.g. -5.
 /// @note This will generate an 65535us mark() IR LED signal.
 ///  This only needs to be called once, if at all.
+///  When sending via the ESP32's RMT peripheral, it does nothing & returns 0.
 int8_t IRsend::calibrate(uint16_t hz) {
+#if ENABLE_ESP32_RMT_USAGE
+  (void)hz;
+  return 0;  // Nothing to calibrate. The RMT hardware does all the timing.
+#else  // ENABLE_ESP32_RMT_USAGE
   if (hz < 1000)  // Were we given kHz? Supports the old call usage.
     hz *= 1000;
   periodOffset = 0;  // Turn off any existing offset while we calibrate.
@@ -309,6 +324,7 @@ int8_t IRsend::calibrate(uint16_t hz) {
   // Store the difference between the actual time per period vs. calculated.
   periodOffset = (int8_t)((double_t)calcPeriod - actualPeriod);
   return periodOffset;
+#endif  // ENABLE_ESP32_RMT_USAGE
 }
 
 /// Generic method for sending data that is common to most protocols.
@@ -627,6 +643,7 @@ void IRsend::sendRaw(const uint16_t buf[], const uint16_t len,
     }
   }
   ledOff();  // We potentially have ended with a mark(), so turn of the LED.
+  flush();
 }
 #endif  // SEND_RAW
 
@@ -1597,7 +1614,7 @@ void IRsend::_rmtApplyCarrier(void) {
   if (!_is_rmt_driver_installed) return;
   rmt_carrier_config_t carrier_config = {};
   carrier_config.frequency_hz = _rmt_carrier_hz;
-  carrier_config.duty_cycle = _dutycycle / 100.0f;
+  carrier_config.duty_cycle = _rmt_carrier_duty / 100.0f;
   ESP_ERROR_CHECK(rmt_apply_carrier(_rmt_tx_chan, &carrier_config));
 #endif  // UNIT_TEST
 }

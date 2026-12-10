@@ -991,7 +991,8 @@ class IRsend {
   bool _is_rmt_driver_installed = false;
   rmt_channel_handle_t _rmt_tx_chan = NULL;
   rmt_encoder_handle_t _rmt_copy_encoder = NULL;
-  uint32_t _rmt_carrier_hz = 38000;  ///< The carrier frequency (Hz) to use.
+  uint32_t _rmt_carrier_hz = 38000;  ///< The carrier frequency (Hz) in use.
+  uint8_t _rmt_carrier_duty = 0;  ///< The carrier duty cycle (%) in use.
   /// The message, as RMT symbols, waiting to be sent by flush().
   std::vector<rmt_symbol_word_t> _rmt_symbols;
   /// Is only the first half of the last symbol in _rmt_symbols used?

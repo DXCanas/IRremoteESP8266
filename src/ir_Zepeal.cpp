@@ -51,6 +51,7 @@ void IRsend::sendZepeal(const uint64_t data, const uint16_t nbits,
               kZepealZeroMark, kZepealZeroSpace,
               kZepealFooterMark, kZepealGap,
               data, nbits, 38, true, repeat, kDutyDefault);
+  flush();  // It ends with too short a gap for space() to send it.
 }
 #endif  // SEND_ZEPEAL
 

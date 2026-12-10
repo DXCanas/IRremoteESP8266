@@ -88,7 +88,6 @@ void IRsend::begin() {
   chan_config.flags.invert_out = (outputOn == LOW);
   rmt_copy_encoder_config_t encoder_config = {};
   if (!_rmt.installed) {
-    gpio_reset_pin((gpio_num_t)IRpin);
     // If any step fails, it's logged, and nothing is sent until begin() is
     // called again & succeeds.
     _rmt.installed =
@@ -116,13 +115,7 @@ void IRsend::begin() {
 void IRsend::end() {
   flush();
 #ifndef UNIT_TEST
-  if (_rmt.installed) {
-    _rmtRelease();
-    gpio_reset_pin((gpio_num_t)IRpin);
-    gpio_pullup_dis((gpio_num_t)IRpin);
-    gpio_set_direction((gpio_num_t)IRpin, GPIO_MODE_OUTPUT_OD);
-    gpio_set_level((gpio_num_t)IRpin, 0);
-  }
+  _rmtRelease();
 #endif  // UNIT_TEST
 }
 #endif  // ENABLE_ESP32_RMT_USAGE
@@ -1655,7 +1648,11 @@ void IRsend::_rmtApplyCarrier(void) {
   rmt_carrier_config_t carrier_config = {};
   carrier_config.frequency_hz = _rmt_carrier_hz;
   carrier_config.duty_cycle = _rmt_carrier_duty / 100.0f;
-  if (!_rmtCheck(rmt_apply_carrier(_rmt.channel, &carrier_config),
+  // Without modulation (i.e. a 100% duty cycle), a mark is a steady output,
+  // so there is no carrier.
+  const bool steady = _rmt_carrier_duty >= kDutyMax || !_rmt_carrier_hz;
+  if (!_rmtCheck(rmt_apply_carrier(_rmt.channel,
+                                   steady ? NULL : &carrier_config),
                  "rmt_apply_carrier"))
     _rmtRelease();
 #endif  // UNIT_TEST
@@ -1682,6 +1679,10 @@ void IRsend::_rmtRelease(void) {
     rmt_disable(_rmt.channel);  // Fails harmlessly if it wasn't enabled.
     rmt_del_channel(_rmt.channel);
     _rmt.channel = NULL;
+    // That leaves the pin's output disabled, so the LED's driver would float.
+    // Hold it off instead, as when sending in software.
+    gpio_set_level((gpio_num_t)IRpin, outputOff);
+    gpio_set_direction((gpio_num_t)IRpin, GPIO_MODE_OUTPUT);
   }
   if (_rmt.encoder != NULL) {
     rmt_del_encoder(_rmt.encoder);

@@ -25,8 +25,19 @@
 #endif  // __has_include
 #endif  // defined(__has_include)
 #include <driver/rmt_tx.h>
+#else  // UNIT_TEST
+// Stand-ins for the ESP-IDF RMT types, so the unit tests can build & test the
+// RMT code path on the host.
+typedef struct {
+  uint16_t duration0 : 15;
+  uint16_t level0 : 1;
+  uint16_t duration1 : 15;
+  uint16_t level1 : 1;
+} rmt_symbol_word_t;
+typedef struct rmt_channel_t *rmt_channel_handle_t;
+typedef struct rmt_encoder_t *rmt_encoder_handle_t;
 #endif  // UNIT_TEST
-#include <queue>
+#include <vector>
 #endif  // ENABLE_ESP32_RMT_USAGE
 
 // Originally from https://github.com/shirriff/Arduino-IRremote/
@@ -39,12 +50,10 @@
 #define VIRTUAL
 #endif
 
-#if ENABLE_ESP32_RMT_USAGE
-struct rmt_symbol_half_word_t {
-	uint32_t duration;
-	uint8 level;
-};
-#endif  // ENABLE_ESP32_RMT_USAGE
+#if ENABLE_ESP32_RMT_USAGE && defined(UNIT_TEST)
+// Every frame the RMT code path transmitted. For unit tests only.
+extern std::vector<std::vector<rmt_symbol_word_t>> _IRsend_rmt_unittest_frames;
+#endif  // ENABLE_ESP32_RMT_USAGE && defined(UNIT_TEST)
 
 // Constants
 // Offset (in microseconds) to use in Period time calculations to account for
@@ -285,6 +294,7 @@ class IRsend {
 #endif  // ENABLE_ESP32_RMT_USAGE
 
   void begin();
+  void flush(void);
   void enableIROut(uint32_t freq, uint8_t duty = kDutyDefault);
   VIRTUAL void _delayMicroseconds(uint32_t usec);
   VIRTUAL uint16_t mark(uint16_t usec);
@@ -327,7 +337,6 @@ class IRsend {
                    const uint8_t *dataptr, const uint16_t nbytes,
                    const uint16_t frequency, const bool MSBfirst,
                    const uint16_t repeat, const uint8_t dutycycle);
-  void send(void);
   static uint16_t minRepeats(const decode_type_t protocol);
   static uint16_t defaultBits(const decode_type_t protocol);
   bool send(const decode_type_t type, const uint64_t data,
@@ -976,14 +985,17 @@ class IRsend {
                  const uint16_t repeat, const uint16_t freq);
 #endif  // SEND_SONY
 #if ENABLE_ESP32_RMT_USAGE
+  void _rmtQueue(uint32_t usec, const bool level);
+  void _rmtTransmit(const rmt_symbol_word_t *symbols, const size_t count);
+  void _rmtApplyCarrier(void);
   bool _is_rmt_driver_installed = false;
   rmt_channel_handle_t _rmt_tx_chan = NULL;
-  rmt_tx_channel_config_t _rmt_tx_chan_config;
-  rmt_carrier_config_t _rmt_tx_carrier_cfg;
   rmt_encoder_handle_t _rmt_copy_encoder = NULL;
-  rmt_copy_encoder_config_t _rmt_encoder_config = {}; // Reserved for future use
-  rmt_transmit_config_t _rmt_tx_config;
-  std::queue<rmt_symbol_half_word_t> _rmt_symbol_buffer;
+  uint32_t _rmt_carrier_hz = 38000;  ///< The carrier frequency (Hz) to use.
+  /// The message, as RMT symbols, waiting to be sent by flush().
+  std::vector<rmt_symbol_word_t> _rmt_symbols;
+  /// Is only the first half of the last symbol in _rmt_symbols used?
+  bool _rmt_half_symbol = false;
 #endif  // ENABLE_ESP32_RMT_USAGE
 };
 

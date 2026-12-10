@@ -16,8 +16,14 @@
 #include "IRtimer.h"
 #if ENABLE_ESP32_RMT_USAGE
 #include <vector>
+#ifndef UNIT_TEST
 #include <driver/gpio.h>
-#endif
+#else  // UNIT_TEST
+std::vector<std::vector<rmt_symbol_word_t>> _IRsend_rmt_unittest_frames;
+#endif  // UNIT_TEST
+// The longest duration (in RMT ticks, i.e. uSeconds) a half symbol can hold.
+const uint16_t kRmtMaxDuration = 0x7FFF;
+#endif  // ENABLE_ESP32_RMT_USAGE
 
 /// Constructor for an IRsend object.
 /// @param[in] IRsendPin Which GPIO pin to use when sending an IR command.
@@ -45,32 +51,6 @@ IRsend::IRsend(uint16_t IRsendPin, bool inverted,
     _dutycycle = kDutyDefault;
   else
     _dutycycle = kDutyMax;
-
-#if ENABLE_ESP32_RMT_USAGE
-  // // Configure RMT channel for transmission
-  _rmt_tx_chan_config = (const rmt_tx_channel_config_t){
-    .gpio_num = (gpio_num_t) IRsendPin, // GPIO number
-    .clk_src = RMT_CLK_SRC_DEFAULT,     // select source clock
-    .resolution_hz = 1 * 1000 * 1000,   // 1 MHz tick resolution, i.e., 1 tick = 1 µs
-    .mem_block_symbols = 64,            // memory block size, 64 * 4 = 256 Bytes
-    .trans_queue_depth = 4,             // set the number of transactions that can pend in the background
-    .flags = {
-      .invert_out = inverted,     // do not invert output signal
-      .with_dma = false,          // do not need DMA backend
-    },
-  };
-
-  _rmt_tx_carrier_cfg = {
-    .frequency_hz = 38000,              // 38 KHz
-    .duty_cycle = (_dutycycle/100.f),   // duty cycle
-    .flags = {
-      .polarity_active_low = false, // carrier should be modulated to high level
-    },
-  };
-  _rmt_tx_config = {
-    .loop_count = 0,
-  };
-#endif  // ENABLE_ESP32_RMT_USAGE
 }
 
 #if ENABLE_ESP32_RMT_USAGE
@@ -87,12 +67,20 @@ IRsend::~IRsend(void) {
 void IRsend::begin() {
 #ifndef UNIT_TEST
 #if ENABLE_ESP32_RMT_USAGE
+  rmt_tx_channel_config_t chan_config = {};
+  chan_config.gpio_num = static_cast<gpio_num_t>(IRpin);
+  chan_config.clk_src = RMT_CLK_SRC_DEFAULT;
+  chan_config.resolution_hz = 1000000;  // 1 tick = 1 uSecond.
+  chan_config.mem_block_symbols = 64;
+  chan_config.trans_queue_depth = 4;
+  chan_config.flags.invert_out = (outputOn == LOW);
+  rmt_copy_encoder_config_t encoder_config = {};
   ESP_ERROR_CHECK(gpio_reset_pin((gpio_num_t)IRpin));
-  ESP_ERROR_CHECK(rmt_new_tx_channel(&_rmt_tx_chan_config, &_rmt_tx_chan));
-  ESP_ERROR_CHECK(rmt_apply_carrier(_rmt_tx_chan, &_rmt_tx_carrier_cfg));
-  ESP_ERROR_CHECK(rmt_new_copy_encoder(&_rmt_encoder_config, &_rmt_copy_encoder));
+  ESP_ERROR_CHECK(rmt_new_tx_channel(&chan_config, &_rmt_tx_chan));
+  ESP_ERROR_CHECK(rmt_new_copy_encoder(&encoder_config, &_rmt_copy_encoder));
   ESP_ERROR_CHECK(rmt_enable(_rmt_tx_chan));
   _is_rmt_driver_installed = true;
+  _rmtApplyCarrier();
 #else
   pinMode(IRpin, OUTPUT);
 #endif  // ENABLE_ESP32_RMT_USAGE
@@ -103,10 +91,9 @@ void IRsend::begin() {
 #if ENABLE_ESP32_RMT_USAGE
 /// Disable the pin for output.
 void IRsend::end() {
+  flush();
+#ifndef UNIT_TEST
   if (_is_rmt_driver_installed) {
-    if (!_rmt_symbol_buffer.empty()){
-      send();
-    }
     ESP_ERROR_CHECK(rmt_disable(_rmt_tx_chan));
     ESP_ERROR_CHECK(rmt_del_channel(_rmt_tx_chan));
     _is_rmt_driver_installed = false;
@@ -115,6 +102,7 @@ void IRsend::end() {
     ESP_ERROR_CHECK(gpio_set_direction((gpio_num_t)IRpin, GPIO_MODE_OUTPUT_OD));
     ESP_ERROR_CHECK(gpio_set_level((gpio_num_t)IRpin, 0));
   }
+#endif  // UNIT_TEST
 }
 #endif  // ENABLE_ESP32_RMT_USAGE
 
@@ -181,11 +169,8 @@ void IRsend::enableIROut(uint32_t freq, uint8_t duty) {
   // Nr. of uSeconds the LED will be off per pulse.
   offTimePeriod = period - onTimePeriod;
 #if ENABLE_ESP32_RMT_USAGE
-  _rmt_tx_carrier_cfg.duty_cycle = (_dutycycle/100.0f);
-  _rmt_tx_carrier_cfg.frequency_hz = freq;
-  // Update rmt config.
-  ESP_ERROR_CHECK(rmt_apply_carrier(_rmt_tx_chan, &_rmt_tx_carrier_cfg));
-
+  _rmt_carrier_hz = freq;
+  _rmtApplyCarrier();
 #endif  // ENABLE_ESP32_RMT_USAGE
 }
 
@@ -237,10 +222,9 @@ void IRsend::_delayMicroseconds(uint32_t usec) {
 ///   https://www.analysir.com/blog/2017/01/29/updated-esp8266-nodemcu-backdoor-upwm-hack-for-ir-signals/
 uint16_t IRsend::mark(uint16_t usec) {
 #if ENABLE_ESP32_RMT_USAGE
-  // ESP32 does this very differently if using the RMT drvier
-  // add the mark signal to the half symbol buffer.
-  _rmt_symbol_buffer.push({usec, 1});
-  return (_rmt_tx_carrier_cfg.frequency_hz * usec) / 1000000UL;
+  // Queue it for the RMT hardware to send. See flush().
+  _rmtQueue(usec, 1);
+  return (static_cast<uint64_t>(_rmt_carrier_hz) * usec) / 1000000UL;
 #else  // The bit-banging approach.
   // Handle the simple case of no required frequency modulation.
   if (!modulation || _dutycycle >= 100) {
@@ -283,7 +267,8 @@ uint16_t IRsend::mark(uint16_t usec) {
 /// @param[in] time Time in microseconds (us).
 void IRsend::space(uint32_t time) {
 #if ENABLE_ESP32_RMT_USAGE
-  _rmt_symbol_buffer.push({time, 0});
+  // Queue it for the RMT hardware to send. See flush().
+  _rmtQueue(time, 0);
 #else
   ledOff();
   if (time == 0) return;
@@ -1242,7 +1227,7 @@ bool IRsend::send(const decode_type_t type, const uint64_t data,
     default:
       return false;
   }
-  send();
+  flush();
   return true;
 }
 
@@ -1546,56 +1531,74 @@ bool IRsend::send(const decode_type_t type, const uint8_t *state,
     default:
       return false;
   }
-  send();
+  flush();
   return true;
 }
 
-void IRsend::send(void){
+/// Send any IR signal queued by mark() & space() but not yet sent.
+/// @note Only does something when sending via the ESP32's RMT peripheral,
+///   which queues the signal & sends it in one go. Otherwise mark() & space()
+///   send the signal as they are called.
+void IRsend::flush(void) {
 #if ENABLE_ESP32_RMT_USAGE
-  std::vector<rmt_symbol_word_t> buffer;
-  bool first_run = true;
-  rmt_symbol_half_word_t x1 = {0,0};
-  rmt_symbol_word_t d1 = {0,0,0,0};
-  bool d1_front = true;
-  while (!_rmt_symbol_buffer.empty() || x1.duration != 0){
-    if (x1.duration == 0){
-      if (_rmt_symbol_buffer.empty()){
-        x1 = {0,0};
-      } else {
-        x1 = _rmt_symbol_buffer.front();
-        _rmt_symbol_buffer.pop();
-      }
-    }
-    if (x1.duration >= (1 << 15)){
-      x1.duration = x1.duration - (1<<15) + 1;
-      if (d1_front){
-        d1.duration0 = 0x7FFF;
-        d1.level0 = x1.level;
-      } else {
-        d1.duration1 = 0x7FFF;
-        d1.level1 = x1.level;
-      }
-    } else {
-      if (d1_front){
-        d1.duration0 = x1.duration;
-        d1.level0 = x1.level;
-      } else {
-        d1.duration1 = x1.duration;
-        d1.level1 = x1.level;
-      }
-      x1 = {0,0};
-    }
-    if (!d1_front){
-      buffer.push_back(d1);
-      d1 = {0,0,0,0};
-    }
-    d1_front = !d1_front;
-  }
-  ESP_ERROR_CHECK(rmt_transmit(_rmt_tx_chan, _rmt_copy_encoder, buffer.data(), sizeof(rmt_symbol_word_t)*buffer.size(), &_rmt_tx_config));
-  ESP_ERROR_CHECK(rmt_tx_wait_all_done(_rmt_tx_chan, -1));
-  buffer.clear();
-  return;
-#else
-  return;
-#endif
+  if (_rmt_symbols.empty()) return;
+  _rmtTransmit(_rmt_symbols.data(), _rmt_symbols.size());
+  _rmt_symbols.clear();
+  _rmt_half_symbol = false;
+#endif  // ENABLE_ESP32_RMT_USAGE
 }
+
+#if ENABLE_ESP32_RMT_USAGE
+/// Queue a level for a duration, packed into RMT symbols.
+/// Each RMT symbol holds two (duration, level) halves, and a half can hold at
+/// most kRmtMaxDuration ticks, so longer durations are split over several.
+/// A zero duration would mark the end of the transmission, so it's skipped.
+/// @param[in] usec The duration in microseconds (RMT ticks).
+/// @param[in] level The output level. i.e. 1 for a mark, 0 for a space.
+void IRsend::_rmtQueue(uint32_t usec, const bool level) {
+  while (usec) {
+    const uint16_t duration = std::min(usec,
+                                       static_cast<uint32_t>(kRmtMaxDuration));
+    usec -= duration;
+    if (_rmt_half_symbol) {  // Fill the second half of the last symbol.
+      _rmt_symbols.back().duration1 = duration;
+      _rmt_symbols.back().level1 = level;
+      _rmt_half_symbol = false;
+    } else {  // Start a new symbol. A 0 second half ends the transmission.
+      rmt_symbol_word_t symbol = {};
+      symbol.duration0 = duration;
+      symbol.level0 = level;
+      _rmt_symbols.push_back(symbol);
+      _rmt_half_symbol = true;
+    }
+  }
+}
+
+/// Send some RMT symbols, and wait for them to finish being sent.
+/// @param[in] symbols A ptr to the RMT symbols to send.
+/// @param[in] count The number of symbols to send.
+void IRsend::_rmtTransmit(const rmt_symbol_word_t *symbols,
+                          const size_t count) {
+#ifndef UNIT_TEST
+  if (!_is_rmt_driver_installed) return;
+  rmt_transmit_config_t config = {};  // Send it once. i.e. No looping.
+  ESP_ERROR_CHECK(rmt_transmit(_rmt_tx_chan, _rmt_copy_encoder, symbols,
+                               count * sizeof(rmt_symbol_word_t), &config));
+  ESP_ERROR_CHECK(rmt_tx_wait_all_done(_rmt_tx_chan, -1));
+#else  // UNIT_TEST
+  _IRsend_rmt_unittest_frames.push_back(
+      std::vector<rmt_symbol_word_t>(symbols, symbols + count));
+#endif  // UNIT_TEST
+}
+
+/// Set the RMT channel's carrier to the current frequency & duty cycle.
+void IRsend::_rmtApplyCarrier(void) {
+#ifndef UNIT_TEST
+  if (!_is_rmt_driver_installed) return;
+  rmt_carrier_config_t carrier_config = {};
+  carrier_config.frequency_hz = _rmt_carrier_hz;
+  carrier_config.duty_cycle = _dutycycle / 100.0f;
+  ESP_ERROR_CHECK(rmt_apply_carrier(_rmt_tx_chan, &carrier_config));
+#endif  // UNIT_TEST
+}
+#endif  // ENABLE_ESP32_RMT_USAGE

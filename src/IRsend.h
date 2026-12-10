@@ -8,12 +8,24 @@
 #include <stdint.h>
 #include "IRremoteESP8266.h"
 #if ENABLE_ESP32_RMT_USAGE
-#if defined __has_include
-#if !(__has_include(<driver/rmt_tx.h>))
-#error "RMT requires ESP-IDF v5.0+"
-#endif
-#endif
+#ifndef UNIT_TEST
+#if !defined(ESP32)
+#error "ENABLE_ESP32_RMT_USAGE is only for ESP32 chips. Set it to false."
+#endif  // !defined(ESP32)
+#if defined(__has_include)
+#if !__has_include(<driver/rmt_tx.h>)
+// Upgrade the ESP32 core, or set ENABLE_ESP32_RMT_USAGE to false.
+#error "ENABLE_ESP32_RMT_USAGE needs ESP-IDF v5.0+ (arduino-esp32 v3.0+)."
+#elif __has_include(<soc/soc_caps.h>)
+#include <soc/soc_caps.h>
+#if !SOC_RMT_SUPPORTED
+// e.g. The ESP32-C2. Set ENABLE_ESP32_RMT_USAGE to false.
+#error "ENABLE_ESP32_RMT_USAGE: This ESP32 chip has no RMT peripheral."
+#endif  // !SOC_RMT_SUPPORTED
+#endif  // __has_include
+#endif  // defined(__has_include)
 #include <driver/rmt_tx.h>
+#endif  // UNIT_TEST
 #include <queue>
 #endif  // ENABLE_ESP32_RMT_USAGE
 

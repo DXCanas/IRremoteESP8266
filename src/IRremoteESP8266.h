@@ -1030,16 +1030,17 @@ typedef volatile const uint16_t atomic_const_uint16_t;
 #endif  // ENABLE_NOISE_FILTER_OPTION
 
 // EXPERIMENTAL:
-// Use the 'rmt' functions of the ESP32 processor family for doing real PWM on
-// the GPIO instead of bit-banging it.
-// Turning this on may make for more reliable transmission on the ESP32
-// platform. [Disabled by default]
+// Use the RMT peripheral of the ESP32 processor family to send IR, instead of
+// bit-banging the GPIO in software. The hardware then produces the whole
+// message, carrier included, so the timing doesn't suffer when the CPU is busy
+// elsewhere (e.g. with WiFi), which matters most on single core chips like the
+// ESP32-C3.
+// Requires ESP-IDF v5.0 or later (i.e. arduino-esp32 v3.0 or later) and an
+// ESP32 chip with an RMT peripheral. Building with it enabled on anything else
+// stops with an #error explaining why.
+// [Disabled by default]
 #ifndef ENABLE_ESP32_RMT_USAGE
-#if defined(ESP32)
-#define ENABLE_ESP32_RMT_USAGE true  // Currently enabled for testing.
-#else  // defined(ESP32)
 #define ENABLE_ESP32_RMT_USAGE false
-#endif  // defined(ESP32)
 #endif  // ENABLE_ESP32_RMT_USAGE
 
 /// Enumerator for defining and numbering of supported IR protocol.

@@ -1031,10 +1031,11 @@ typedef volatile const uint16_t atomic_const_uint16_t;
 
 // EXPERIMENTAL:
 // Use the RMT peripheral of the ESP32 processor family to send IR, instead of
-// bit-banging the GPIO in software. The hardware then produces the whole
-// message, carrier included, so the timing doesn't suffer when the CPU is busy
-// elsewhere (e.g. with WiFi), which matters most on single core chips like the
-// ESP32-C3.
+// bit-banging the GPIO in software. The hardware then times every mark & space,
+// carrier included, so the timing doesn't suffer when the CPU is busy elsewhere
+// (e.g. with WiFi), which matters most on single core chips like the ESP32-C3.
+// A message is sent in sections, split at its gaps of 10ms or more, so only the
+// length of those gaps can vary.
 // Requires ESP-IDF v5.0 or later (i.e. arduino-esp32 v3.0 or later) and an
 // ESP32 chip with an RMT peripheral. Building with it enabled on anything else
 // stops with an #error explaining why.

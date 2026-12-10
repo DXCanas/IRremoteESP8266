@@ -64,6 +64,11 @@ struct IRsendRmtState {
   std::vector<rmt_symbol_word_t> symbols;
   /// Is only the first half of the last symbol in symbols used?
   bool half_symbol = false;
+  /// The ESP-IDF error code (an esp_err_t) of the last RMT call that failed,
+  /// or 0 (ESP_OK) if none has since begin() last succeeded.
+  int32_t error = 0;
+  /// The name of the RMT call that failed, or NULL. See error.
+  const char *error_call = NULL;
 
   IRsendRmtState() {}
   /// Move constructor. Takes over the other's state, leaving it empty.
@@ -71,12 +76,15 @@ struct IRsendRmtState {
   IRsendRmtState(IRsendRmtState &&other)
       : channel(other.channel), encoder(other.encoder),
         installed(other.installed), symbols(std::move(other.symbols)),
-        half_symbol(other.half_symbol) {
+        half_symbol(other.half_symbol), error(other.error),
+        error_call(other.error_call) {
     other.channel = NULL;
     other.encoder = NULL;
     other.installed = false;
     other.symbols.clear();
     other.half_symbol = false;
+    other.error = 0;
+    other.error_call = NULL;
   }
   IRsendRmtState(const IRsendRmtState &) = delete;
   IRsendRmtState &operator=(const IRsendRmtState &) = delete;
@@ -332,6 +340,18 @@ class IRsend {
   IRsend(const IRsend &) = delete;
   IRsend &operator=(const IRsend &) = delete;
   void end();
+  /// Is the RMT channel set up & able to send?
+  /// @return false before begin(), or after an RMT call failed. Nothing is
+  ///   sent then. rmtError() & rmtErrorCall() say why.
+  /// @note Failures are also logged via ESP_LOGE, but some frameworks (e.g.
+  ///   Tasmota) build ESP-IDF with logging compiled out, so check this too.
+  bool rmtReady(void) const { return _rmt.installed; }
+  /// The ESP-IDF error code (an esp_err_t) of the last RMT call that failed.
+  /// @return 0 (ESP_OK) if none has failed since begin() last succeeded.
+  int32_t rmtError(void) const { return _rmt.error; }
+  /// The name of the last RMT call that failed. e.g. "rmt_new_tx_channel"
+  /// @return NULL if none has failed since begin() last succeeded.
+  const char *rmtErrorCall(void) const { return _rmt.error_call; }
 #endif  // ENABLE_ESP32_RMT_USAGE
 
   void begin();

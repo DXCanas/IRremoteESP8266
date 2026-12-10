@@ -97,6 +97,8 @@ void IRsend::begin() {
                   "rmt_new_copy_encoder") &&
         _rmtCheck(rmt_enable(_rmt.channel), "rmt_enable");
     if (_rmt.installed) {
+      _rmt.error = ESP_OK;  // Ready again: forget any earlier failure.
+      _rmt.error_call = NULL;
       _rmt_carrier_duty = _dutycycle;
       _rmtApplyCarrier();
     } else {
@@ -1665,6 +1667,8 @@ void IRsend::_rmtApplyCarrier(void) {
 /// @return true if it succeeded, false if not.
 bool IRsend::_rmtCheck(const esp_err_t result, const char *call) {
   if (result == ESP_OK) return true;
+  _rmt.error = result;  // For rmtError(), as the log may be compiled out.
+  _rmt.error_call = call;
   ESP_LOGE(kRmtLogTag, "%s() failed: %s%s", call, esp_err_to_name(result),
            result == ESP_ERR_NOT_FOUND ? " (out of RMT channels or memory?)"
                                        : "");

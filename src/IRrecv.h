@@ -919,6 +919,8 @@ class IRrecv {
 };
 
 #if ENABLE_ESP32_RMT_RECV
+uint8_t rmtRxBlocks(const uint16_t bufsize, const uint16_t block_symbols,
+                    const uint8_t max_blocks, const bool pingpong);
 uint16_t rmtRxSymbolsToRawbuf(const uint32_t *symbols, const uint16_t count,
                               uint16_t *rawbuf, const uint16_t bufsize,
                               bool *overflow);

@@ -269,6 +269,27 @@ static void USE_IRAM_ATTR gpio_intr() {
 #endif  // !defined(UNIT_TEST) && !ENABLE_ESP32_RMT_RECV
 
 #if ENABLE_ESP32_RMT_RECV
+/// How many blocks of RMT memory to ask for, to receive with.
+/// @param[in] bufsize The number of entries in the capture buffer.
+/// @param[in] block_symbols The number of RMT symbols a block holds.
+///   e.g. 64 on the ESP32, 48 on the ESP32-C3.
+/// @param[in] max_blocks The most blocks to take, so others (e.g. sending)
+///   can still have some.
+/// @param[in] pingpong Can the driver copy a message out of RMT memory while
+///   it's still arriving? If not, the whole message must fit in it.
+/// @return The number of blocks to ask for. At least 1.
+uint8_t rmtRxBlocks(const uint16_t bufsize, const uint16_t block_symbols,
+                    const uint8_t max_blocks, const bool pingpong) {
+  uint32_t blocks = 2;  // Plenty, when the driver copies as it arrives.
+  if (!pingpong && block_symbols) {
+    // Enough to hold a full capture buffer. Each symbol holds two entries.
+    const uint32_t symbols = bufsize / 2 + 1;
+    blocks = (symbols + block_symbols - 1) / block_symbols;
+  }
+  blocks = std::min(blocks, static_cast<uint32_t>(max_blocks));
+  return std::max(blocks, static_cast<uint32_t>(1));
+}
+
 /// Convert what the RMT peripheral received into the format of the capture
 /// buffer, i.e. as gpio_intr() would have recorded it.
 /// @param[in] symbols The RMT symbols received, in their 32 bit form. i.e.
@@ -332,6 +353,18 @@ uint16_t rmtRxSymbolsToRawbuf(const uint32_t *symbols, const uint16_t count,
 const uint32_t kRmtRxFilterNs = 1000;
 // The longest gap the RMT can time: its 15 bit counter at kRawTick resolution.
 const uint32_t kRmtRxMaxIdleNs = 0x7FFF * kRawTick * 1000UL;
+#if SOC_RMT_SUPPORT_RX_PINGPONG
+// Can the driver copy a message out of RMT memory while it's still arriving?
+const bool kRmtRxPingPong = true;
+#else  // SOC_RMT_SUPPORT_RX_PINGPONG
+const bool kRmtRxPingPong = false;
+#endif  // SOC_RMT_SUPPORT_RX_PINGPONG
+// The most blocks of RMT memory to receive with, on chips without ping-pong
+// (e.g. the ESP32: 8 blocks of 64 symbols, shared with sending). By default,
+// all but 2, so sending (& e.g. an LED) can still have one each.
+#ifndef IR_RMT_RX_MAX_BLOCKS
+#define IR_RMT_RX_MAX_BLOCKS (SOC_RMT_CHANNELS_PER_GROUP - 2)
+#endif  // IR_RMT_RX_MAX_BLOCKS
 
 namespace _IRrecv {
 static const char *kRmtRxLogTag = "IRrecv";
@@ -423,16 +456,14 @@ static void rmt_rx_begin(const uint16_t pin, const uint16_t bufsize,
   config.gpio_num = static_cast<gpio_num_t>(pin);
   config.clk_src = RMT_CLK_SRC_DEFAULT;
   config.resolution_hz = 1000000 / kRawTick;  // 1 tick = kRawTick uSeconds.
-#if SOC_RMT_SUPPORT_RX_PINGPONG
-  // The driver copies the message out as it arrives, so 2 blocks is plenty.
-  uint8_t blocks = 2;
-#else  // SOC_RMT_SUPPORT_RX_PINGPONG
-  // The whole message has to fit in the RMT memory.
-  uint8_t blocks = 4;
-#endif  // SOC_RMT_SUPPORT_RX_PINGPONG
+  // Without ping-pong (e.g. the original ESP32), the whole message has to fit
+  // in the RMT memory, so ask for enough for the capture buffer, up to
+  // IR_RMT_RX_MAX_BLOCKS. A longer message is cut short.
+  uint8_t blocks = rmtRxBlocks(bufsize, SOC_RMT_MEM_WORDS_PER_CHANNEL,
+                               IR_RMT_RX_MAX_BLOCKS, kRmtRxPingPong);
   esp_err_t result = ESP_FAIL;
   // Use fewer blocks if that many aren't available. e.g. Used by others.
-  for (; blocks && result != ESP_OK; blocks /= 2) {
+  for (; blocks && result != ESP_OK; blocks--) {
     config.mem_block_symbols = blocks * SOC_RMT_MEM_WORDS_PER_CHANNEL;
     result = rmt_new_rx_channel(&config, &rmt_rx_channel);
   }

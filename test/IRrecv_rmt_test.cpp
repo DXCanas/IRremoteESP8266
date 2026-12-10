@@ -180,3 +180,23 @@ TEST(TestRmtRecv, ReceivedLongMessageDecodes) {
   EXPECT_EQ(DAIKIN, result.decode_type);
   EXPECT_STATE_EQ(ac.getRaw(), result.state, kDaikinBits);
 }
+
+// How much RMT memory the receiver asks for. On the original ESP32 (64 symbol
+// blocks, no ping-pong) a whole message must fit, so it's sized from the
+// capture buffer, up to the cap. The ESP32-C3 (48 symbol blocks) copies the
+// message out as it arrives, so 2 blocks are enough.
+TEST(TestRmtRecv, BlocksForTheCaptureBuffer) {
+  // ESP32: 8 blocks, the default cap leaves 2 for others.
+  EXPECT_EQ(1, rmtRxBlocks(100, 64, 6, false));   // 51 symbols.
+  EXPECT_EQ(1, rmtRxBlocks(126, 64, 6, false));   // 64 symbols: exactly 1.
+  EXPECT_EQ(2, rmtRxBlocks(128, 64, 6, false));   // 65 symbols.
+  EXPECT_EQ(5, rmtRxBlocks(600, 64, 6, false));   // 301: a Daikin 280.
+  EXPECT_EQ(6, rmtRxBlocks(1024, 64, 6, false));  // 513, capped (Tasmota's).
+  // ESP32-C3: ping-pong, so always 2, whatever the buffer.
+  EXPECT_EQ(2, rmtRxBlocks(100, 48, 2, true));
+  EXPECT_EQ(2, rmtRxBlocks(1024, 48, 2, true));
+  // Never less than 1, even with a cap of 0.
+  EXPECT_EQ(1, rmtRxBlocks(1024, 64, 0, false));
+  // An unknown (0) block size can't be sized for, so the default 2 is used.
+  EXPECT_EQ(2, rmtRxBlocks(100, 0, 6, false));
+}

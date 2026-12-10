@@ -73,7 +73,10 @@ void IRsend::begin() {
   chan_config.gpio_num = static_cast<gpio_num_t>(IRpin);
   chan_config.clk_src = RMT_CLK_SRC_DEFAULT;
   chan_config.resolution_hz = 1000000;  // 1 tick = 1 uSecond.
-  chan_config.mem_block_symbols = 64;
+  // One block of the RMT memory. e.g. 64 symbols on the ESP32, 48 on the C3.
+  // A bigger message is fed into it as it's sent. Asking for more would take
+  // several blocks, which smaller chips may not have spare.
+  chan_config.mem_block_symbols = SOC_RMT_MEM_WORDS_PER_CHANNEL;
   chan_config.trans_queue_depth = 4;
   chan_config.flags.invert_out = (outputOn == LOW);
   rmt_copy_encoder_config_t encoder_config = {};

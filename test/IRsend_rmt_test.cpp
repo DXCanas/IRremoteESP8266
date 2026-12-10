@@ -311,3 +311,20 @@ TEST_F(TestRmtSend, MovesButDoesNotCopy) {
   ASSERT_EQ(1, frames.size());
   EXPECT_EQ("m100s200", frameStr(frames[0]));
 }
+
+// rmtReady(), rmtError() & rmtErrorCall() let a framework that compiles out
+// ESP-IDF's logging (e.g. Tasmota) see that RMT isn't working. On the host
+// there is no RMT channel, so a sender never becomes ready & has no error.
+TEST_F(TestRmtSend, ReportsReadinessAndErrors) {
+  IRsend irsend(kRmtTestPin);
+  EXPECT_FALSE(irsend.rmtReady());  // Not before begin().
+  EXPECT_EQ(0, irsend.rmtError());
+  EXPECT_EQ(NULL, irsend.rmtErrorCall());
+  irsend.begin();
+  EXPECT_EQ(0, irsend.rmtError());  // Nothing has failed.
+  EXPECT_EQ(NULL, irsend.rmtErrorCall());
+  IRsend moved(std::move(irsend));
+  EXPECT_FALSE(irsend.rmtReady());  // The moved-from sender owns nothing.
+  EXPECT_EQ(0, irsend.rmtError());
+  EXPECT_EQ(NULL, irsend.rmtErrorCall());
+}

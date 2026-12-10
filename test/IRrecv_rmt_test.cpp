@@ -194,3 +194,13 @@ TEST(TestRmtRecv, ReceivedEufyDecodes) {
   EXPECT_EQ(kEufyBits, result.bits);
   EXPECT_EQ(0x68A0000008, result.value);
 }
+
+// rmtReady(), rmtError() & rmtErrorCall() let a framework that compiles out
+// ESP-IDF's logging (e.g. Tasmota) see that RMT receiving isn't working. The
+// host has no RMT, so a receiver is never ready & has no error.
+TEST(TestRmtRecv, ReportsReadinessAndErrors) {
+  IRrecv irrecv(4);
+  EXPECT_FALSE(irrecv.rmtReady());
+  EXPECT_EQ(0, irrecv.rmtError());
+  EXPECT_EQ(NULL, irrecv.rmtErrorCall());
+}

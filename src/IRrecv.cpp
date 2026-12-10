@@ -341,6 +341,10 @@ static uint16_t rmt_rx_capacity = 0;  // The size of rmt_rx_symbols.
 static volatile uint16_t rmt_rx_count = 0;  // The nr. of symbols received.
 static volatile bool rmt_rx_receiving = false;  // Is a receive under way?
 static rmt_receive_config_t rmt_rx_config;
+// The last RMT failure, for IRrecv::rmtError() & rmtErrorCall(), as the log
+// may be compiled out. ESP_OK & NULL if none since it last worked.
+static esp_err_t rmt_rx_error = ESP_OK;
+static const char *rmt_rx_error_call = NULL;
 }  // namespace _IRrecv
 using _IRrecv::kRmtRxLogTag;
 using _IRrecv::rmt_rx_channel;
@@ -349,6 +353,16 @@ using _IRrecv::rmt_rx_capacity;
 using _IRrecv::rmt_rx_count;
 using _IRrecv::rmt_rx_receiving;
 using _IRrecv::rmt_rx_config;
+using _IRrecv::rmt_rx_error;
+using _IRrecv::rmt_rx_error_call;
+
+/// Record an RMT failure for IRrecv::rmtError() & rmtErrorCall().
+/// @param[in] result The error.
+/// @param[in] call The name of the call that failed.
+static void rmt_rx_failed(const esp_err_t result, const char *call) {
+  rmt_rx_error = result;
+  rmt_rx_error_call = call;
+}
 
 /// Interrupt callback for when the RMT peripheral has received a message.
 /// It only records how much was received, & signals that capturing has
@@ -373,8 +387,12 @@ static void rmt_rx_start(void) {
       rmt_rx_capacity * sizeof(rmt_symbol_word_t), &rmt_rx_config);
   if (result != ESP_OK) {
     rmt_rx_receiving = false;
+    rmt_rx_failed(result, "rmt_receive");
     ESP_LOGE(kRmtRxLogTag, "rmt_receive() failed: %s",
              esp_err_to_name(result));
+  } else {
+    rmt_rx_error = ESP_OK;  // Receiving again: forget any earlier failure.
+    rmt_rx_error_call = NULL;
   }
 }
 
@@ -416,6 +434,7 @@ static void rmt_rx_begin(const uint16_t pin, const uint16_t bufsize,
       rmt_rx_capacity * sizeof(rmt_symbol_word_t),
       MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   if (rmt_rx_symbols == NULL) {
+    rmt_rx_failed(ESP_ERR_NO_MEM, "heap_caps_malloc");
     ESP_LOGE(kRmtRxLogTag, "No memory for %u RMT symbols.", rmt_rx_capacity);
     return;
   }
@@ -431,6 +450,7 @@ static void rmt_rx_begin(const uint16_t pin, const uint16_t bufsize,
   uint8_t blocks = 4;
 #endif  // SOC_RMT_SUPPORT_RX_PINGPONG
   esp_err_t result = ESP_FAIL;
+  const char *call = "rmt_new_rx_channel";  // The step that failed, if any.
   // Use fewer blocks if that many aren't available. e.g. Used by others.
   for (; blocks && result != ESP_OK; blocks /= 2) {
     config.mem_block_symbols = blocks * SOC_RMT_MEM_WORDS_PER_CHANNEL;
@@ -438,10 +458,16 @@ static void rmt_rx_begin(const uint16_t pin, const uint16_t bufsize,
   }
   rmt_rx_event_callbacks_t callbacks = {};
   callbacks.on_recv_done = rmt_rx_done;
-  if (result == ESP_OK)
+  if (result == ESP_OK) {
+    call = "rmt_rx_register_event_callbacks";
     result = rmt_rx_register_event_callbacks(rmt_rx_channel, &callbacks, NULL);
-  if (result == ESP_OK) result = rmt_enable(rmt_rx_channel);
+  }
+  if (result == ESP_OK) {
+    call = "rmt_enable";
+    result = rmt_enable(rmt_rx_channel);
+  }
   if (result != ESP_OK) {
+    rmt_rx_failed(result, call);
     ESP_LOGE(kRmtRxLogTag, "Setting up the RMT receiver failed: %s%s",
              esp_err_to_name(result),
              result == ESP_ERR_NOT_FOUND ? " (out of RMT channels or memory?)"
@@ -449,6 +475,8 @@ static void rmt_rx_begin(const uint16_t pin, const uint16_t bufsize,
     rmt_rx_end();
     return;
   }
+  rmt_rx_error = ESP_OK;  // Set up: forget any earlier failure.
+  rmt_rx_error_call = NULL;
   rmt_rx_config = {};
   rmt_rx_config.signal_range_min_ns = kRmtRxFilterNs;
   rmt_rx_config.signal_range_max_ns = std::min(
@@ -673,6 +701,42 @@ void IRrecv::resume(void) {
   gpio_intr_enable((gpio_num_t)params.recvpin);
 #endif  // ESP32
 }
+
+#if ENABLE_ESP32_RMT_RECV
+/// Is the RMT receiver set up & receiving?
+/// @return false before enableIRIn(), after disableIRIn(), or after an RMT
+///   call failed. Nothing is received then. rmtError() & rmtErrorCall() say
+///   why.
+/// @note Failures are also logged via ESP_LOGE, but some frameworks (e.g.
+///   Tasmota) build ESP-IDF with logging compiled out, so check this too.
+bool IRrecv::rmtReady(void) const {
+#ifndef UNIT_TEST
+  return rmt_rx_channel != NULL && rmt_rx_error == ESP_OK;
+#else  // UNIT_TEST
+  return false;  // There's no RMT on the host.
+#endif  // UNIT_TEST
+}
+
+/// The ESP-IDF error code (an esp_err_t) of the last RMT failure.
+/// @return 0 (ESP_OK) if none since the receiver last worked.
+int32_t IRrecv::rmtError(void) const {
+#ifndef UNIT_TEST
+  return rmt_rx_error;
+#else  // UNIT_TEST
+  return 0;
+#endif  // UNIT_TEST
+}
+
+/// The name of the call behind the last RMT failure. e.g. "rmt_new_rx_channel"
+/// @return NULL if none since the receiver last worked.
+const char *IRrecv::rmtErrorCall(void) const {
+#ifndef UNIT_TEST
+  return rmt_rx_error_call;
+#else  // UNIT_TEST
+  return NULL;
+#endif  // UNIT_TEST
+}
+#endif  // ENABLE_ESP32_RMT_RECV
 
 /// Make a copy of the interrupt state & buffer data.
 /// Needed because irparams is marked as volatile, thus memcpy() isn't allowed.

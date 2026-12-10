@@ -160,6 +160,11 @@ class IRrecv {
   void pause(void);
   void resume(void);
   uint16_t getBufSize(void);
+#if ENABLE_ESP32_RMT_RECV
+  bool rmtReady(void) const;
+  int32_t rmtError(void) const;
+  const char *rmtErrorCall(void) const;
+#endif  // ENABLE_ESP32_RMT_RECV
 #if DECODE_HASH
   void setUnknownThreshold(const uint16_t length);
 #endif

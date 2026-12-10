@@ -1044,6 +1044,17 @@ typedef volatile const uint16_t atomic_const_uint16_t;
 #define ENABLE_ESP32_RMT_USAGE false
 #endif  // ENABLE_ESP32_RMT_USAGE
 
+// EXPERIMENTAL:
+// Use the RMT peripheral of the ESP32 processor family to receive IR, instead
+// of timing each change of the GPIO with an interrupt & a timer. The hardware
+// then times the message, so the timing doesn't suffer when the CPU is busy
+// elsewhere (e.g. with WiFi), which matters most on single core chips like the
+// ESP32-C3. Has the same requirements as ENABLE_ESP32_RMT_USAGE.
+// [Disabled by default]
+#ifndef ENABLE_ESP32_RMT_RECV
+#define ENABLE_ESP32_RMT_RECV false
+#endif  // ENABLE_ESP32_RMT_RECV
+
 /// Enumerator for defining and numbering of supported IR protocol.
 /// @note Always add to the end of the list and should never remove entries
 ///  or change order. Projects may save the type number for later usage

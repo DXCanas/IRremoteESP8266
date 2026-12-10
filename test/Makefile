@@ -195,10 +195,11 @@ ir_%_test.o : ir_%_test.cpp $(COMMON_TEST_DEPS) $(GMOCK_HEADERS)
 %_test : $(COMMON_OBJ) %_test.o $(GTEST_LIBS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -lpthread $^ -o $@
 
-# The ESP32 RMT send code path. Enabling it changes the IRsend class, so the
-# whole library is built again with it enabled, into its own directory.
+# The ESP32 RMT code paths. Enabling sending changes the IRsend class, so the
+# whole library is built again with them enabled, into its own directory.
 RMT_DIR = rmt
-RMT_CPPFLAGS = $(CPPFLAGS) -DENABLE_ESP32_RMT_USAGE=true
+RMT_CPPFLAGS = $(CPPFLAGS) -DENABLE_ESP32_RMT_USAGE=true \
+               -DENABLE_ESP32_RMT_RECV=true
 RMT_OBJ = $(addprefix $(RMT_DIR)/,IRutils.o IRtimer.o IRsend.o IRrecv.o IRac.o \
             ir_GlobalCache.o IRtext.o $(PROTOCOLS))
 
@@ -210,4 +211,10 @@ IRsend_rmt_test.o : IRsend_rmt_test.cpp $(COMMON_TEST_DEPS) $(GMOCK_HEADERS)
 	$(CXX) $(RMT_CPPFLAGS) $(CXXFLAGS) $(INCLUDES) -c IRsend_rmt_test.cpp
 
 IRsend_rmt_test : $(RMT_OBJ) IRsend_rmt_test.o $(GTEST_LIBS)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -lpthread $^ -o $@
+
+IRrecv_rmt_test.o : IRrecv_rmt_test.cpp $(COMMON_TEST_DEPS) $(GMOCK_HEADERS)
+	$(CXX) $(RMT_CPPFLAGS) $(CXXFLAGS) $(INCLUDES) -c IRrecv_rmt_test.cpp
+
+IRrecv_rmt_test : $(RMT_OBJ) IRrecv_rmt_test.o $(GTEST_LIBS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -lpthread $^ -o $@

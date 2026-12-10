@@ -26,6 +26,10 @@ extern "C" {
 #include <driver/gpio.h>
 #endif  // ESP_ARDUINO_VERSION_MAJOR >= 3
 #endif
+#if ENABLE_ESP32_RMT_RECV && !defined(UNIT_TEST)
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#endif  // ENABLE_ESP32_RMT_RECV && !defined(UNIT_TEST)
 
 #ifdef UNIT_TEST
 #undef ICACHE_RAM_ATTR
@@ -164,7 +168,7 @@ using _IRrecv::mux;
 using _IRrecv::params;
 using _IRrecv::params_save;
 
-#ifndef UNIT_TEST
+#if !defined(UNIT_TEST) && !ENABLE_ESP32_RMT_RECV
 #if defined(ESP8266)
 /// Interrupt handler for when the timer runs out.
 /// It signals to the library that capturing of IR data has stopped.
@@ -262,7 +266,195 @@ static void USE_IRAM_ATTR gpio_intr() {
 #endif  // _ESP32_ARDUINO_CORE_V2PLUS
 #endif  // ESP32
 }
-#endif  // UNIT_TEST
+#endif  // !defined(UNIT_TEST) && !ENABLE_ESP32_RMT_RECV
+
+#if ENABLE_ESP32_RMT_RECV
+/// Convert what the RMT peripheral received into the format of the capture
+/// buffer, i.e. as gpio_intr() would have recorded it.
+/// @param[in] symbols The RMT symbols received, in their 32 bit form. i.e.
+///   Each holds two (15 bit duration, 1 bit level) halves, lowest half first.
+///   The durations are in kRawTick units.
+/// @param[in] count The number of symbols.
+/// @param[out] rawbuf The capture buffer to fill.
+/// @param[in] bufsize The number of entries rawbuf can hold.
+/// @param[out] overflow Set if the message didn't fit in rawbuf.
+/// @return The number of entries now in rawbuf. i.e. rawlen.
+uint16_t rmtRxSymbolsToRawbuf(const uint32_t *symbols, const uint16_t count,
+                              uint16_t *rawbuf, const uint16_t bufsize,
+                              bool *overflow) {
+  *overflow = false;
+  uint16_t rawlen = 0;
+  bool mark_level = false;  // The level of a mark. i.e. The first one seen.
+  bool last_level = false;
+  bool done = false;
+  for (uint16_t i = 0; i < count && !done; i++) {
+    for (uint8_t half = 0; half < 2; half++) {
+      const uint32_t bits = symbols[i] >> (16 * half);
+      const uint16_t duration = bits & 0x7FFF;
+      const bool level = (bits >> 15) & 1;
+      if (!duration) {  // A zero duration marks the end of the message.
+        done = true;
+        break;
+      }
+      if (rawlen == 0) {  // The first edge. Record it as gpio_intr() does.
+        if (!bufsize) {
+          *overflow = true;
+          done = true;
+          break;
+        }
+        rawbuf[rawlen++] = 1;
+        mark_level = level;
+      } else if (level == last_level) {  // More of the same. Join them.
+        rawbuf[rawlen - 1] = std::min(
+            static_cast<uint32_t>(rawbuf[rawlen - 1]) + duration,
+            static_cast<uint32_t>(UINT16_MAX));
+        continue;
+      }
+      if (rawlen >= bufsize) {
+        *overflow = true;
+        done = true;
+        break;
+      }
+      rawbuf[rawlen++] = duration;
+      last_level = level;
+    }
+  }
+  // gpio_intr() can't record the gap after the last mark, so neither do we.
+  if (!*overflow && rawlen > 1 && last_level != mark_level) rawlen--;
+  // decode() needs room for one more entry when there was no overflow.
+  if (rawlen >= bufsize && bufsize) *overflow = true;
+  return rawlen;
+}
+#endif  // ENABLE_ESP32_RMT_RECV
+
+#if ENABLE_ESP32_RMT_RECV && !defined(UNIT_TEST)
+// The shortest pulse (nSeconds) received. Anything shorter is ignored noise.
+const uint32_t kRmtRxFilterNs = 1000;
+// The longest gap the RMT can time: its 15 bit counter at kRawTick resolution.
+const uint32_t kRmtRxMaxIdleNs = 0x7FFF * kRawTick * 1000UL;
+
+namespace _IRrecv {
+static const char *kRmtRxLogTag = "IRrecv";
+static rmt_channel_handle_t rmt_rx_channel = NULL;
+static rmt_symbol_word_t *rmt_rx_symbols = NULL;  // What has been received.
+static uint16_t rmt_rx_capacity = 0;  // The size of rmt_rx_symbols.
+static volatile uint16_t rmt_rx_count = 0;  // The nr. of symbols received.
+static volatile bool rmt_rx_receiving = false;  // Is a receive under way?
+static rmt_receive_config_t rmt_rx_config;
+}  // namespace _IRrecv
+using _IRrecv::kRmtRxLogTag;
+using _IRrecv::rmt_rx_channel;
+using _IRrecv::rmt_rx_symbols;
+using _IRrecv::rmt_rx_capacity;
+using _IRrecv::rmt_rx_count;
+using _IRrecv::rmt_rx_receiving;
+using _IRrecv::rmt_rx_config;
+
+/// Interrupt callback for when the RMT peripheral has received a message.
+/// It only records how much was received, & signals that capturing has
+/// stopped. decode() does the rest.
+/// @return false. i.e. No higher priority task needs waking.
+static bool USE_IRAM_ATTR rmt_rx_done(rmt_channel_handle_t,
+                                      const rmt_rx_done_event_data_t *edata,
+                                      void *) {
+  rmt_rx_count = edata->num_symbols;
+  rmt_rx_receiving = false;
+  params.rcvstate = kStopState;
+  return false;
+}
+
+/// Start receiving the next message, unless that's already under way.
+static void rmt_rx_start(void) {
+  if (rmt_rx_channel == NULL || rmt_rx_receiving) return;
+  rmt_rx_count = 0;
+  rmt_rx_receiving = true;  // Before, as the message could end at any time.
+  const esp_err_t result = rmt_receive(
+      rmt_rx_channel, rmt_rx_symbols,
+      rmt_rx_capacity * sizeof(rmt_symbol_word_t), &rmt_rx_config);
+  if (result != ESP_OK) {
+    rmt_rx_receiving = false;
+    ESP_LOGE(kRmtRxLogTag, "rmt_receive() failed: %s",
+             esp_err_to_name(result));
+  }
+}
+
+/// Stop receiving, discarding anything partly received.
+static void rmt_rx_stop(void) {
+  if (rmt_rx_channel == NULL) return;
+  if (rmt_rx_receiving) {
+    rmt_disable(rmt_rx_channel);  // Abandons the receive.
+    rmt_enable(rmt_rx_channel);
+    rmt_rx_receiving = false;
+  }
+  rmt_rx_count = 0;
+}
+
+/// Release the RMT channel & the memory used with it.
+static void rmt_rx_end(void) {
+  if (rmt_rx_channel != NULL) {
+    rmt_disable(rmt_rx_channel);  // Fails harmlessly if it wasn't enabled.
+    rmt_del_channel(rmt_rx_channel);
+    rmt_rx_channel = NULL;
+  }
+  heap_caps_free(rmt_rx_symbols);
+  rmt_rx_symbols = NULL;
+  rmt_rx_receiving = false;
+  rmt_rx_count = 0;
+}
+
+/// Set up an RMT channel to receive on a GPIO. Failures are logged, and leave
+/// nothing set up, so nothing is received.
+/// @param[in] pin The GPIO the IR receiver module's output is connected to.
+/// @param[in] bufsize The number of entries in the capture buffer.
+/// @param[in] timeout_ms Nr. of mSeconds without a change that ends a message.
+static void rmt_rx_begin(const uint16_t pin, const uint16_t bufsize,
+                         const uint8_t timeout_ms) {
+  if (rmt_rx_channel != NULL) return;  // Already set up.
+  // Each symbol holds two entries of the capture buffer.
+  rmt_rx_capacity = bufsize / 2 + 1;
+  rmt_rx_symbols = static_cast<rmt_symbol_word_t *>(heap_caps_malloc(
+      rmt_rx_capacity * sizeof(rmt_symbol_word_t),
+      MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  if (rmt_rx_symbols == NULL) {
+    ESP_LOGE(kRmtRxLogTag, "No memory for %u RMT symbols.", rmt_rx_capacity);
+    return;
+  }
+  rmt_rx_channel_config_t config = {};
+  config.gpio_num = static_cast<gpio_num_t>(pin);
+  config.clk_src = RMT_CLK_SRC_DEFAULT;
+  config.resolution_hz = 1000000 / kRawTick;  // 1 tick = kRawTick uSeconds.
+#if SOC_RMT_SUPPORT_RX_PINGPONG
+  // The driver copies the message out as it arrives, so 2 blocks is plenty.
+  uint8_t blocks = 2;
+#else  // SOC_RMT_SUPPORT_RX_PINGPONG
+  // The whole message has to fit in the RMT memory.
+  uint8_t blocks = 4;
+#endif  // SOC_RMT_SUPPORT_RX_PINGPONG
+  esp_err_t result = ESP_FAIL;
+  // Use fewer blocks if that many aren't available. e.g. Used by others.
+  for (; blocks && result != ESP_OK; blocks /= 2) {
+    config.mem_block_symbols = blocks * SOC_RMT_MEM_WORDS_PER_CHANNEL;
+    result = rmt_new_rx_channel(&config, &rmt_rx_channel);
+  }
+  rmt_rx_event_callbacks_t callbacks = {};
+  callbacks.on_recv_done = rmt_rx_done;
+  if (result == ESP_OK)
+    result = rmt_rx_register_event_callbacks(rmt_rx_channel, &callbacks, NULL);
+  if (result == ESP_OK) result = rmt_enable(rmt_rx_channel);
+  if (result != ESP_OK) {
+    ESP_LOGE(kRmtRxLogTag, "Setting up the RMT receiver failed: %s%s",
+             esp_err_to_name(result),
+             result == ESP_ERR_NOT_FOUND ? " (out of RMT channels or memory?)"
+                                         : "");
+    rmt_rx_end();
+    return;
+  }
+  rmt_rx_config = {};
+  rmt_rx_config.signal_range_min_ns = kRmtRxFilterNs;
+  rmt_rx_config.signal_range_max_ns = std::min(
+      static_cast<uint32_t>(timeout_ms * 1000000UL), kRmtRxMaxIdleNs);
+}
+#endif  // ENABLE_ESP32_RMT_RECV && !defined(UNIT_TEST)
 
 // Start of IRrecv class -------------------
 
@@ -368,7 +560,12 @@ void IRrecv::enableIRIn(const bool pullup) {
     pinMode(params.recvpin, INPUT);
 #endif  // UNIT_TEST
   }
-#if defined(ESP32)
+#if ENABLE_ESP32_RMT_RECV
+#ifndef UNIT_TEST
+  // The RMT peripheral times the message. No timer or interrupt needed.
+  rmt_rx_begin(params.recvpin, params.bufsize, params.timeout);
+#endif  // UNIT_TEST
+#elif defined(ESP32)
   // Initialise the ESP32 timer.
 #if defined(_ESP32_ARDUINO_CORE_V3PLUS)
   // Use newer timerBegin signature for ESP32 core version 3.x
@@ -402,7 +599,7 @@ void IRrecv::enableIRIn(const bool pullup) {
   // Initialise state machine variables
   resume();
 
-#ifndef UNIT_TEST
+#if !defined(UNIT_TEST) && !ENABLE_ESP32_RMT_RECV
 #if defined(ESP8266)
   // Initialise ESP8266 timer.
   os_timer_disarm(&timer);
@@ -411,13 +608,16 @@ void IRrecv::enableIRIn(const bool pullup) {
 #endif  // ESP8266
   // Attach Interrupt
   attachInterrupt(params.recvpin, gpio_intr, CHANGE);
-#endif  // UNIT_TEST
+#endif  // !defined(UNIT_TEST) && !ENABLE_ESP32_RMT_RECV
 }
 
 /// Stop collection of any received IR data.
 /// Disable any timers and interrupts.
 void IRrecv::disableIRIn(void) {
 #ifndef UNIT_TEST
+#if ENABLE_ESP32_RMT_RECV
+  rmt_rx_end();
+#else  // ENABLE_ESP32_RMT_RECV
 #if defined(ESP8266)
   os_timer_disarm(&timer);
 #elif defined(_ESP32_ARDUINO_CORE_V3PLUS)
@@ -431,6 +631,7 @@ void IRrecv::disableIRIn(void) {
   timer = NULL;  // Cleanup the ESP32 timeout timer.
 #endif  // ESP32
   detachInterrupt(params.recvpin);
+#endif  // ENABLE_ESP32_RMT_RECV
 #endif  // UNIT_TEST
 }
 
@@ -440,7 +641,11 @@ void IRrecv::pause(void) {
   params.rcvstate = kStopState;
   params.rawlen = 0;
   params.overflow = false;
-#if defined(ESP32)
+#if ENABLE_ESP32_RMT_RECV
+#ifndef UNIT_TEST
+  rmt_rx_stop();
+#endif  // UNIT_TEST
+#elif defined(ESP32)
   gpio_intr_disable((gpio_num_t)params.recvpin);
 #endif  // ESP32
 }
@@ -453,7 +658,11 @@ void IRrecv::resume(void) {
   params.rcvstate = kIdleState;
   params.rawlen = 0;
   params.overflow = false;
-#if defined(ESP32)
+#if ENABLE_ESP32_RMT_RECV
+#ifndef UNIT_TEST
+  rmt_rx_start();
+#endif  // UNIT_TEST
+#elif defined(ESP32)
   // Check for ESP32 core version and handle timer functions differently
 #if defined(_ESP32_ARDUINO_CORE_V3PLUS)
   timerWrite(timer, 0);  // Reset the timer (no need for timerAlarmDisable)
@@ -590,6 +799,15 @@ bool IRrecv::decode(decode_results *results, irparams_t *save,
   // Proceed only if an IR message been received.
 #ifndef UNIT_TEST
   if (params.rcvstate != kStopState) return false;
+#if ENABLE_ESP32_RMT_RECV
+  // Convert what the RMT peripheral received into the capture buffer.
+  bool overflow = false;
+  params.rawlen = rmtRxSymbolsToRawbuf(
+      reinterpret_cast<const uint32_t *>(rmt_rx_symbols),
+      rmt_rx_symbols != NULL ? rmt_rx_count : 0, params.rawbuf,
+      params.bufsize, &overflow);
+  params.overflow = overflow;
+#endif  // ENABLE_ESP32_RMT_RECV
 #endif
 
   // Clear the entry we are currently pointing to when we got the timeout.

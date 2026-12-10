@@ -18,6 +18,13 @@
 #include <vector>
 #ifndef UNIT_TEST
 #include <driver/gpio.h>
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_memory_utils.h>
+#include <string.h>
+static const char *kRmtLogTag = "IRsend";
+// Extra time (mSeconds) allowed for a transmission to finish.
+const uint32_t kRmtTimeoutMarginMs = 100;
 #else  // UNIT_TEST
 std::vector<std::vector<rmt_symbol_word_t>> _IRsend_rmt_unittest_frames;
 #endif  // UNIT_TEST
@@ -80,13 +87,23 @@ void IRsend::begin() {
   chan_config.trans_queue_depth = 4;
   chan_config.flags.invert_out = (outputOn == LOW);
   rmt_copy_encoder_config_t encoder_config = {};
-  ESP_ERROR_CHECK(gpio_reset_pin((gpio_num_t)IRpin));
-  ESP_ERROR_CHECK(rmt_new_tx_channel(&chan_config, &_rmt_tx_chan));
-  ESP_ERROR_CHECK(rmt_new_copy_encoder(&encoder_config, &_rmt_copy_encoder));
-  ESP_ERROR_CHECK(rmt_enable(_rmt_tx_chan));
-  _is_rmt_driver_installed = true;
-  _rmt_carrier_duty = _dutycycle;
-  _rmtApplyCarrier();
+  if (!_is_rmt_driver_installed) {
+    gpio_reset_pin((gpio_num_t)IRpin);
+    // If any step fails, it's logged, and nothing is sent until begin() is
+    // called again & succeeds.
+    _is_rmt_driver_installed =
+        _rmtCheck(rmt_new_tx_channel(&chan_config, &_rmt_tx_chan),
+                  "rmt_new_tx_channel") &&
+        _rmtCheck(rmt_new_copy_encoder(&encoder_config, &_rmt_copy_encoder),
+                  "rmt_new_copy_encoder") &&
+        _rmtCheck(rmt_enable(_rmt_tx_chan), "rmt_enable");
+    if (_is_rmt_driver_installed) {
+      _rmt_carrier_duty = _dutycycle;
+      _rmtApplyCarrier();
+    } else {
+      _rmtRelease();
+    }
+  }
 #else
   pinMode(IRpin, OUTPUT);
 #endif  // ENABLE_ESP32_RMT_USAGE
@@ -100,13 +117,11 @@ void IRsend::end() {
   flush();
 #ifndef UNIT_TEST
   if (_is_rmt_driver_installed) {
-    ESP_ERROR_CHECK(rmt_disable(_rmt_tx_chan));
-    ESP_ERROR_CHECK(rmt_del_channel(_rmt_tx_chan));
-    _is_rmt_driver_installed = false;
-    ESP_ERROR_CHECK(gpio_reset_pin((gpio_num_t)IRpin));
-    ESP_ERROR_CHECK(gpio_pullup_dis((gpio_num_t)IRpin));
-    ESP_ERROR_CHECK(gpio_set_direction((gpio_num_t)IRpin, GPIO_MODE_OUTPUT_OD));
-    ESP_ERROR_CHECK(gpio_set_level((gpio_num_t)IRpin, 0));
+    _rmtRelease();
+    gpio_reset_pin((gpio_num_t)IRpin);
+    gpio_pullup_dis((gpio_num_t)IRpin);
+    gpio_set_direction((gpio_num_t)IRpin, GPIO_MODE_OUTPUT_OD);
+    gpio_set_level((gpio_num_t)IRpin, 0);
   }
 #endif  // UNIT_TEST
 }
@@ -1600,10 +1615,33 @@ void IRsend::_rmtTransmit(const rmt_symbol_word_t *symbols,
                           const size_t count) {
 #ifndef UNIT_TEST
   if (!_is_rmt_driver_installed) return;
+  const size_t bytes = count * sizeof(rmt_symbol_word_t);
+  // The driver reads the symbols while sending them, so they have to be in
+  // internal RAM. A large buffer may have been put in PSRAM.
+  rmt_symbol_word_t *internal_copy = NULL;
+  if (!esp_ptr_internal(symbols)) {
+    internal_copy = static_cast<rmt_symbol_word_t *>(
+        heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (internal_copy == NULL) {
+      ESP_LOGE(kRmtLogTag, "No internal RAM for a %u byte message. Skipped.",
+               static_cast<unsigned int>(bytes));
+      return;
+    }
+    memcpy(internal_copy, symbols, bytes);
+    symbols = internal_copy;
+  }
+  // Wait no longer than the message lasts, plus a margin.
+  uint32_t usecs = 0;
+  for (size_t i = 0; i < count; i++)
+    usecs += symbols[i].duration0 + symbols[i].duration1;
   rmt_transmit_config_t config = {};  // Send it once. i.e. No looping.
-  ESP_ERROR_CHECK(rmt_transmit(_rmt_tx_chan, _rmt_copy_encoder, symbols,
-                               count * sizeof(rmt_symbol_word_t), &config));
-  ESP_ERROR_CHECK(rmt_tx_wait_all_done(_rmt_tx_chan, -1));
+  if (!(_rmtCheck(rmt_transmit(_rmt_tx_chan, _rmt_copy_encoder, symbols,
+                               bytes, &config), "rmt_transmit") &&
+        _rmtCheck(rmt_tx_wait_all_done(_rmt_tx_chan,
+                                       usecs / 1000 + kRmtTimeoutMarginMs),
+                  "rmt_tx_wait_all_done")))
+    _rmtRelease();  // Stops any transmission, so the copy can be freed.
+  heap_caps_free(internal_copy);
 #else  // UNIT_TEST
   _IRsend_rmt_unittest_frames.push_back(
       std::vector<rmt_symbol_word_t>(symbols, symbols + count));
@@ -1617,9 +1655,40 @@ void IRsend::_rmtApplyCarrier(void) {
   rmt_carrier_config_t carrier_config = {};
   carrier_config.frequency_hz = _rmt_carrier_hz;
   carrier_config.duty_cycle = _rmt_carrier_duty / 100.0f;
-  ESP_ERROR_CHECK(rmt_apply_carrier(_rmt_tx_chan, &carrier_config));
+  if (!_rmtCheck(rmt_apply_carrier(_rmt_tx_chan, &carrier_config),
+                 "rmt_apply_carrier"))
+    _rmtRelease();
 #endif  // UNIT_TEST
 }
+
+#ifndef UNIT_TEST
+/// Check the result of an ESP-IDF RMT call, logging it if it failed.
+/// @param[in] result What the call returned.
+/// @param[in] call The name of the call.
+/// @return true if it succeeded, false if not.
+bool IRsend::_rmtCheck(const esp_err_t result, const char *call) {
+  if (result == ESP_OK) return true;
+  ESP_LOGE(kRmtLogTag, "%s() failed: %s%s", call, esp_err_to_name(result),
+           result == ESP_ERR_NOT_FOUND ? " (out of RMT channels or memory?)"
+                                       : "");
+  return false;
+}
+
+/// Release the RMT channel & encoder. Nothing is sent until begin() is
+/// called again & succeeds.
+void IRsend::_rmtRelease(void) {
+  _is_rmt_driver_installed = false;
+  if (_rmt_tx_chan != NULL) {
+    rmt_disable(_rmt_tx_chan);  // Fails harmlessly if it wasn't enabled.
+    rmt_del_channel(_rmt_tx_chan);
+    _rmt_tx_chan = NULL;
+  }
+  if (_rmt_copy_encoder != NULL) {
+    rmt_del_encoder(_rmt_copy_encoder);
+    _rmt_copy_encoder = NULL;
+  }
+}
+#endif  // UNIT_TEST
 #endif  // ENABLE_ESP32_RMT_USAGE
 
 /// Class constructor. Starts timing from now.

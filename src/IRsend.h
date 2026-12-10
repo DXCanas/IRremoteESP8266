@@ -991,6 +991,10 @@ class IRsend {
   void _rmtQueue(uint32_t usec, const bool level);
   void _rmtTransmit(const rmt_symbol_word_t *symbols, const size_t count);
   void _rmtApplyCarrier(void);
+#ifndef UNIT_TEST
+  bool _rmtCheck(const esp_err_t result, const char *call);
+  void _rmtRelease(void);
+#endif  // UNIT_TEST
   bool _is_rmt_driver_installed = false;
   rmt_channel_handle_t _rmt_tx_chan = NULL;
   rmt_encoder_handle_t _rmt_copy_encoder = NULL;

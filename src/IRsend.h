@@ -7,6 +7,7 @@
 #define __STDC_LIMIT_MACROS
 #include <stdint.h>
 #include "IRremoteESP8266.h"
+#include "IRtimer.h"
 #if ENABLE_ESP32_RMT_USAGE
 #ifndef UNIT_TEST
 #if !defined(ESP32)
@@ -284,6 +285,8 @@ enum toshiba_ac_remote_model_t {
 ///  Updated by markszabo (https://github.com/crankyoldgit/IRremoteESP8266) for
 ///  sending IR code on ESP8266
 class IRsend {
+  friend class IRsendTimer;
+
  public:
   explicit IRsend(uint16_t IRsendPin, bool inverted = false,
                   bool use_modulation = true);
@@ -997,6 +1000,27 @@ class IRsend {
   std::vector<rmt_symbol_word_t> _rmt_symbols;
   /// Is only the first half of the last symbol in _rmt_symbols used?
   bool _rmt_half_symbol = false;
+  /// The length (uSeconds) of all the signal ever queued. (It wraps around.)
+  uint32_t _rmt_queued_usecs = 0;
+#endif  // ENABLE_ESP32_RMT_USAGE
+};
+
+/// Times how long the signal sent by an IRsend lasts, e.g. to pace messages.
+/// When sending in software, that is the time that has passed, like IRtimer.
+/// When sending via the ESP32's RMT peripheral, mark() & space() only queue
+/// the signal, so it is the length of the signal queued.
+class IRsendTimer {
+ public:
+  explicit IRsendTimer(const IRsend *irsend);
+  void reset(void);
+  uint32_t elapsed(void);
+
+ private:
+#if ENABLE_ESP32_RMT_USAGE
+  const IRsend *_irsend;  ///< The IRsend whose queued signal is timed.
+  uint32_t _start;  ///< How much had been queued when reset.
+#else  // ENABLE_ESP32_RMT_USAGE
+  IRtimer _timer;  ///< Times the signal as it is sent.
 #endif  // ENABLE_ESP32_RMT_USAGE
 };
 

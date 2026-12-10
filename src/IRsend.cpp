@@ -451,7 +451,7 @@ void IRsend::sendGeneric(const uint16_t headermark, const uint32_t headerspace,
                          const uint8_t dutycycle) {
   // Setup
   enableIROut(frequency, dutycycle);
-  IRtimer usecs = IRtimer();
+  IRsendTimer usecs(this);
 
   // We always send a message, even for repeat=0, hence '<= repeat'.
   for (uint16_t r = 0; r <= repeat; r++) {
@@ -1573,6 +1573,7 @@ void IRsend::flush(void) {
 /// @param[in] usec The duration in microseconds (RMT ticks).
 /// @param[in] level The output level. i.e. 1 for a mark, 0 for a space.
 void IRsend::_rmtQueue(uint32_t usec, const bool level) {
+  _rmt_queued_usecs += usec;
   while (usec) {
     const uint16_t duration = std::min(usec,
                                        static_cast<uint32_t>(kRmtMaxDuration));
@@ -1619,3 +1620,33 @@ void IRsend::_rmtApplyCarrier(void) {
 #endif  // UNIT_TEST
 }
 #endif  // ENABLE_ESP32_RMT_USAGE
+
+/// Class constructor. Starts timing from now.
+/// @param[in] irsend The IRsend whose signal is to be timed.
+IRsendTimer::IRsendTimer(const IRsend *irsend) {
+#if ENABLE_ESP32_RMT_USAGE
+  _irsend = irsend;
+#else  // ENABLE_ESP32_RMT_USAGE
+  (void)irsend;  // Not needed. The signal is timed as it's sent.
+#endif  // ENABLE_ESP32_RMT_USAGE
+  reset();
+}
+
+/// Start timing again from now.
+void IRsendTimer::reset(void) {
+#if ENABLE_ESP32_RMT_USAGE
+  _start = _irsend->_rmt_queued_usecs;
+#else  // ENABLE_ESP32_RMT_USAGE
+  _timer.reset();
+#endif  // ENABLE_ESP32_RMT_USAGE
+}
+
+/// How long the signal sent since the last reset lasts.
+/// @return The length of the signal in uSeconds.
+uint32_t IRsendTimer::elapsed(void) {
+#if ENABLE_ESP32_RMT_USAGE
+  return _irsend->_rmt_queued_usecs - _start;  // Unsigned, so wraps safely.
+#else  // ENABLE_ESP32_RMT_USAGE
+  return _timer.elapsed();
+#endif  // ENABLE_ESP32_RMT_USAGE
+}

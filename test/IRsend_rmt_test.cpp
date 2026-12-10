@@ -9,6 +9,7 @@
 #include "IRutils.h"
 #include "IRrecv_test.h"
 #include "ir_Daikin.h"
+#include "ir_NEC.h"
 #include "gtest/gtest.h"
 
 #if !ENABLE_ESP32_RMT_USAGE
@@ -30,6 +31,18 @@ std::string frameStr(const RmtFrame &frame) {
     result += (symbol.level1 ? "m" : "s") + uint64ToString(symbol.duration1);
   }
   return result;
+}
+
+// The length (uSeconds) of a frame of RMT symbols.
+uint32_t frameUsecs(const RmtFrame &frame) {
+  uint32_t total = 0;
+  for (const rmt_symbol_word_t &symbol : frame) {
+    total += symbol.duration0;
+    if (!symbol.duration0) break;
+    total += symbol.duration1;
+    if (!symbol.duration1) break;
+  }
+  return total;
 }
 
 // Decode what was sent via the RMT code path, like an IR receiver would.
@@ -240,4 +253,21 @@ TEST_F(TestRmtSend, ShortGapMessageIsSentWhenComplete) {
   decode_results result;
   ASSERT_TRUE(decodeFrames(frames, &result));
   EXPECT_EQ(ARGO, result.decode_type);
+}
+
+// Protocols with a minimum message length pad the gap after each message to
+// reach it. With RMT, the signal is queued rather than sent as it's made, so
+// that has to be judged by the length of the signal, not by the clock.
+TEST_F(TestRmtSend, MessagesHaveTheirMinimumLength) {
+  IRsend irsend(kRmtTestPin);
+  irsend.begin();
+  irsend.sendNEC(0x00FFE01F);
+  ASSERT_EQ(1, frames.size());
+  EXPECT_EQ(kNecMinCommandLength, frameUsecs(frames[0]));
+
+  frames.clear();
+  irsend.sendRC5(0x175, kRC5Bits, 1);  // A message & a repeat.
+  ASSERT_EQ(2, frames.size());
+  EXPECT_EQ(113778, frameUsecs(frames[0]));  // kRc5MinCommandLength
+  EXPECT_EQ(113778, frameUsecs(frames[1]));
 }

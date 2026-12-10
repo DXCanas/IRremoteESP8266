@@ -55,6 +55,7 @@ void IRsend::sendDISH(uint64_t data, uint16_t nbits, uint16_t repeat) {
               kDishBitMark, kDishOneSpace, kDishBitMark, kDishZeroSpace,
               kDishBitMark, kDishRptSpace, data, nbits, 57600, true, repeat,
               50);
+  flush();  // It ends with too short a gap for space() to send it.
 }
 #endif
 

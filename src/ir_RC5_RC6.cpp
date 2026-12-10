@@ -72,7 +72,7 @@ void IRsend::sendRC5(const uint64_t data, uint16_t nbits,
     nbits--;
   }
 
-  IRtimer usecTimer = IRtimer();
+  IRsendTimer usecTimer(this);
   for (uint16_t i = 0; i <= repeat; i++) {
     usecTimer.reset();
 

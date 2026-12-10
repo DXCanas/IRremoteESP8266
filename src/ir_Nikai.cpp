@@ -38,6 +38,7 @@ void IRsend::sendNikai(uint64_t data, uint16_t nbits, uint16_t repeat) {
   sendGeneric(kNikaiHdrMark, kNikaiHdrSpace, kNikaiBitMark, kNikaiOneSpace,
               kNikaiBitMark, kNikaiZeroSpace, kNikaiBitMark, kNikaiMinGap, data,
               nbits, 38, true, repeat, 33);
+  flush();  // It ends with too short a gap for space() to send it.
 }
 #endif  // SEND_NIKAI
 

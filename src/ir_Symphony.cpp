@@ -54,6 +54,7 @@ void IRsend::sendSymphony(uint64_t data, uint16_t nbits, uint16_t repeat) {
               kSymphonyZeroMark, kSymphonyZeroSpace,
               0, kSymphonyFooterGap,
               data, nbits, 38000, true, repeat, kDutyDefault);
+  flush();  // It ends with too short a gap for space() to send it.
 }
 #endif  // SEND_SYMPHONY
 

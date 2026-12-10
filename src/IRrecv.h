@@ -13,6 +13,24 @@
 #define __STDC_LIMIT_MACROS
 #include <stdint.h>
 #include "IRremoteESP8266.h"
+#if ENABLE_ESP32_RMT_RECV && !defined(UNIT_TEST)
+#if !defined(ESP32)
+#error "ENABLE_ESP32_RMT_RECV is only for ESP32 chips. Set it to false."
+#endif  // !defined(ESP32)
+#if defined(__has_include)
+#if !__has_include(<driver/rmt_rx.h>)
+// Upgrade the ESP32 core, or set ENABLE_ESP32_RMT_RECV to false.
+#error "ENABLE_ESP32_RMT_RECV needs ESP-IDF v5.0+ (arduino-esp32 v3.0+)."
+#elif __has_include(<soc/soc_caps.h>)
+#include <soc/soc_caps.h>
+#if !SOC_RMT_SUPPORTED
+// e.g. The ESP32-C2. Set ENABLE_ESP32_RMT_RECV to false.
+#error "ENABLE_ESP32_RMT_RECV: This ESP32 chip has no RMT peripheral."
+#endif  // !SOC_RMT_SUPPORTED
+#endif  // __has_include
+#endif  // defined(__has_include)
+#include <driver/rmt_rx.h>
+#endif  // ENABLE_ESP32_RMT_RECV && !defined(UNIT_TEST)
 
 // Constants
 const uint16_t kHeader = 2;        // Usual nr. of header entries.
@@ -905,5 +923,11 @@ class IRrecv {
                   const bool strict = true);
 #endif  // DECODE_EUFY
 };
+
+#if ENABLE_ESP32_RMT_RECV
+uint16_t rmtRxSymbolsToRawbuf(const uint32_t *symbols, const uint16_t count,
+                              uint16_t *rawbuf, const uint16_t bufsize,
+                              bool *overflow);
+#endif  // ENABLE_ESP32_RMT_RECV
 
 #endif  // IRRECV_H_

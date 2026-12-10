@@ -42,6 +42,7 @@ lib/googletest/
 test/*.o
 test/*.a
 test/*_test
+test/rmt/
 
 # Tools builds
 tools/*.o

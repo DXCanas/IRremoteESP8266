@@ -10,6 +10,40 @@
 #include <vector>
 #endif  // SWIGLIB
 #include "IRremoteESP8266.h"
+#include "IRtimer.h"
+#if ENABLE_ESP32_RMT_USAGE
+#ifndef UNIT_TEST
+#if !defined(ESP32)
+#error "ENABLE_ESP32_RMT_USAGE is only for ESP32 chips. Set it to false."
+#endif  // !defined(ESP32)
+#if defined(__has_include)
+#if !__has_include(<driver/rmt_tx.h>)
+// Upgrade the ESP32 core, or set ENABLE_ESP32_RMT_USAGE to false.
+#error "ENABLE_ESP32_RMT_USAGE needs ESP-IDF v5.0+ (arduino-esp32 v3.0+)."
+#elif __has_include(<soc/soc_caps.h>)
+#include <soc/soc_caps.h>
+#if !SOC_RMT_SUPPORTED
+// e.g. The ESP32-C2. Set ENABLE_ESP32_RMT_USAGE to false.
+#error "ENABLE_ESP32_RMT_USAGE: This ESP32 chip has no RMT peripheral."
+#endif  // !SOC_RMT_SUPPORTED
+#endif  // __has_include
+#endif  // defined(__has_include)
+#include <driver/rmt_tx.h>
+#else  // UNIT_TEST
+// Stand-ins for the ESP-IDF RMT types, so the unit tests can build & test the
+// RMT code path on the host.
+typedef struct {
+  uint16_t duration0 : 15;
+  uint16_t level0 : 1;
+  uint16_t duration1 : 15;
+  uint16_t level1 : 1;
+} rmt_symbol_word_t;
+typedef struct rmt_channel_t *rmt_channel_handle_t;
+typedef struct rmt_encoder_t *rmt_encoder_handle_t;
+#endif  // UNIT_TEST
+#include <utility>
+#include <vector>
+#endif  // ENABLE_ESP32_RMT_USAGE
 
 // Originally from https://github.com/shirriff/Arduino-IRremote/
 // Updated by markszabo (https://github.com/crankyoldgit/IRremoteESP8266) for
@@ -26,6 +60,43 @@
 #define VIRTUAL
 #define VIRTUALMS
 #endif
+
+#if ENABLE_ESP32_RMT_USAGE
+/// The state of an IRsend's use of the RMT peripheral.
+/// Only one IRsend may own an RMT channel, so this can't be copied, and
+/// moving it leaves an empty state behind.
+struct IRsendRmtState {
+  rmt_channel_handle_t channel = NULL;  ///< The RMT TX channel.
+  rmt_encoder_handle_t encoder = NULL;  ///< The RMT encoder.
+  bool installed = false;  ///< Is the channel ready to send?
+  /// The message, as RMT symbols, waiting to be sent by IRsend::flush().
+  std::vector<rmt_symbol_word_t> symbols;
+  /// Is only the first half of the last symbol in symbols used?
+  bool half_symbol = false;
+
+  IRsendRmtState() {}
+  /// Move constructor. Takes over the other's state, leaving it empty.
+  /// @param[in,out] other The state to take over.
+  IRsendRmtState(IRsendRmtState &&other)
+      : channel(other.channel), encoder(other.encoder),
+        installed(other.installed), symbols(std::move(other.symbols)),
+        half_symbol(other.half_symbol) {
+    other.channel = NULL;
+    other.encoder = NULL;
+    other.installed = false;
+    other.symbols.clear();
+    other.half_symbol = false;
+  }
+  IRsendRmtState(const IRsendRmtState &) = delete;
+  IRsendRmtState &operator=(const IRsendRmtState &) = delete;
+  IRsendRmtState &operator=(IRsendRmtState &&) = delete;
+};
+#endif  // ENABLE_ESP32_RMT_USAGE
+
+#if ENABLE_ESP32_RMT_USAGE && defined(UNIT_TEST)
+// Every frame the RMT code path transmitted. For unit tests only.
+extern std::vector<std::vector<rmt_symbol_word_t>> _IRsend_rmt_unittest_frames;
+#endif  // ENABLE_ESP32_RMT_USAGE && defined(UNIT_TEST)
 
 // Constants
 // Offset (in microseconds) to use in Period time calculations to account for
@@ -262,10 +333,24 @@ enum toshiba_ac_remote_model_t {
 ///  Updated by markszabo (https://github.com/crankyoldgit/IRremoteESP8266) for
 ///  sending IR code on ESP8266
 class IRsend {
+  friend class IRsendTimer;
+
  public:
   explicit IRsend(uint16_t IRsendPin, bool inverted = false,
                   bool use_modulation = true);
+
+#if ENABLE_ESP32_RMT_USAGE
+  ~IRsend(void);
+  // Only one IRsend may own an RMT channel. So it can be moved, e.g. returned
+  // from a function, but not copied.
+  IRsend(IRsend &&) = default;
+  IRsend(const IRsend &) = delete;
+  IRsend &operator=(const IRsend &) = delete;
+  void end();
+#endif  // ENABLE_ESP32_RMT_USAGE
+
   void begin();
+  void flush(void);
   void enableIROut(uint32_t freq, uint8_t duty = kDutyDefault);
   VIRTUAL void _delayMicroseconds(uint32_t usec);
   VIRTUALMS uint16_t mark(uint16_t usec);
@@ -961,6 +1046,39 @@ class IRsend {
   void _sendSony(const uint64_t data, const uint16_t nbits,
                  const uint16_t repeat, const uint16_t freq);
 #endif  // SEND_SONY
+#if ENABLE_ESP32_RMT_USAGE
+  void _rmtQueue(uint32_t usec, const bool level);
+  void _rmtTransmit(const rmt_symbol_word_t *symbols, const size_t count);
+  void _rmtApplyCarrier(void);
+#ifndef UNIT_TEST
+  bool _rmtCheck(const esp_err_t result, const char *call);
+  void _rmtRelease(void);
+#endif  // UNIT_TEST
+  IRsendRmtState _rmt;  ///< The RMT channel, & the message to send with it.
+  uint32_t _rmt_carrier_hz = 38000;  ///< The carrier frequency (Hz) in use.
+  uint8_t _rmt_carrier_duty = 0;  ///< The carrier duty cycle (%) in use.
+  /// The length (uSeconds) of all the signal ever queued. (It wraps around.)
+  uint32_t _rmt_queued_usecs = 0;
+#endif  // ENABLE_ESP32_RMT_USAGE
+};
+
+/// Times how long the signal sent by an IRsend lasts, e.g. to pace messages.
+/// When sending in software, that is the time that has passed, like IRtimer.
+/// When sending via the ESP32's RMT peripheral, mark() & space() only queue
+/// the signal, so it is the length of the signal queued.
+class IRsendTimer {
+ public:
+  explicit IRsendTimer(const IRsend *irsend);
+  void reset(void);
+  uint32_t elapsed(void);
+
+ private:
+#if ENABLE_ESP32_RMT_USAGE
+  const IRsend *_irsend;  ///< The IRsend whose queued signal is timed.
+  uint32_t _start;  ///< How much had been queued when reset.
+#else  // ENABLE_ESP32_RMT_USAGE
+  IRtimer _timer;  ///< Times the signal as it is sent.
+#endif  // ENABLE_ESP32_RMT_USAGE
 };
 #endif  // SWIG
 #endif  // IRSEND_H_

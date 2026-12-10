@@ -54,6 +54,7 @@ void IRsend::sendToshibaAC(const uint8_t data[], const uint16_t nbytes,
               kToshibaAcOneSpace, kToshibaAcBitMark, kToshibaAcZeroSpace,
               kToshibaAcBitMark, kToshibaAcUsualGap, data, nbytes, 38, true,
               repeat, 50);
+  flush();  // It ends with too short a gap for space() to send it.
 }
 #endif  // SEND_TOSHIBA_AC
 

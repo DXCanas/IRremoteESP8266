@@ -39,9 +39,7 @@ const uint32_t kRmtFlushGap = 10000;
 /// @param[in] use_modulation Do we do frequency modulation during transmission?
 ///  i.e. If not, assume a 100% duty cycle. Ignore attempts to change the
 ///  duty cycle etc.
-/// @param[in] rmt_channel The channel of the RMT module to use. [ESP32]
-IRsend::IRsend(uint16_t IRsendPin, bool inverted,
-               bool use_modulation)
+IRsend::IRsend(uint16_t IRsendPin, bool inverted, bool use_modulation)
     : IRpin(IRsendPin), periodOffset(kPeriodOffset) {
   if (inverted) {
     outputOn = LOW;

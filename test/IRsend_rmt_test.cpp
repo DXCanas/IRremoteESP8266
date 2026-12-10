@@ -2,6 +2,7 @@
 // Unit tests for sending via the RMT peripheral of the ESP32 family.
 // These are built with ENABLE_ESP32_RMT_USAGE enabled. See the Makefile.
 
+#include <algorithm>
 #include <string>
 #include <vector>
 #include "IRrecv.h"

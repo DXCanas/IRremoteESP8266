@@ -38,6 +38,7 @@ typedef struct {
 typedef struct rmt_channel_t *rmt_channel_handle_t;
 typedef struct rmt_encoder_t *rmt_encoder_handle_t;
 #endif  // UNIT_TEST
+#include <utility>
 #include <vector>
 #endif  // ENABLE_ESP32_RMT_USAGE
 
@@ -50,6 +51,38 @@ typedef struct rmt_encoder_t *rmt_encoder_handle_t;
 #else
 #define VIRTUAL
 #endif
+
+#if ENABLE_ESP32_RMT_USAGE
+/// The state of an IRsend's use of the RMT peripheral.
+/// Only one IRsend may own an RMT channel, so this can't be copied, and
+/// moving it leaves an empty state behind.
+struct IRsendRmtState {
+  rmt_channel_handle_t channel = NULL;  ///< The RMT TX channel.
+  rmt_encoder_handle_t encoder = NULL;  ///< The RMT encoder.
+  bool installed = false;  ///< Is the channel ready to send?
+  /// The message, as RMT symbols, waiting to be sent by IRsend::flush().
+  std::vector<rmt_symbol_word_t> symbols;
+  /// Is only the first half of the last symbol in symbols used?
+  bool half_symbol = false;
+
+  IRsendRmtState() {}
+  /// Move constructor. Takes over the other's state, leaving it empty.
+  /// @param[in,out] other The state to take over.
+  IRsendRmtState(IRsendRmtState &&other)
+      : channel(other.channel), encoder(other.encoder),
+        installed(other.installed), symbols(std::move(other.symbols)),
+        half_symbol(other.half_symbol) {
+    other.channel = NULL;
+    other.encoder = NULL;
+    other.installed = false;
+    other.symbols.clear();
+    other.half_symbol = false;
+  }
+  IRsendRmtState(const IRsendRmtState &) = delete;
+  IRsendRmtState &operator=(const IRsendRmtState &) = delete;
+  IRsendRmtState &operator=(IRsendRmtState &&) = delete;
+};
+#endif  // ENABLE_ESP32_RMT_USAGE
 
 #if ENABLE_ESP32_RMT_USAGE && defined(UNIT_TEST)
 // Every frame the RMT code path transmitted. For unit tests only.
@@ -293,6 +326,11 @@ class IRsend {
 
 #if ENABLE_ESP32_RMT_USAGE
   ~IRsend(void);
+  // Only one IRsend may own an RMT channel. So it can be moved, e.g. returned
+  // from a function, but not copied.
+  IRsend(IRsend &&) = default;
+  IRsend(const IRsend &) = delete;
+  IRsend &operator=(const IRsend &) = delete;
   void end();
 #endif  // ENABLE_ESP32_RMT_USAGE
 
@@ -995,15 +1033,9 @@ class IRsend {
   bool _rmtCheck(const esp_err_t result, const char *call);
   void _rmtRelease(void);
 #endif  // UNIT_TEST
-  bool _is_rmt_driver_installed = false;
-  rmt_channel_handle_t _rmt_tx_chan = NULL;
-  rmt_encoder_handle_t _rmt_copy_encoder = NULL;
+  IRsendRmtState _rmt;  ///< The RMT channel, & the message to send with it.
   uint32_t _rmt_carrier_hz = 38000;  ///< The carrier frequency (Hz) in use.
   uint8_t _rmt_carrier_duty = 0;  ///< The carrier duty cycle (%) in use.
-  /// The message, as RMT symbols, waiting to be sent by flush().
-  std::vector<rmt_symbol_word_t> _rmt_symbols;
-  /// Is only the first half of the last symbol in _rmt_symbols used?
-  bool _rmt_half_symbol = false;
   /// The length (uSeconds) of all the signal ever queued. (It wraps around.)
   uint32_t _rmt_queued_usecs = 0;
 #endif  // ENABLE_ESP32_RMT_USAGE

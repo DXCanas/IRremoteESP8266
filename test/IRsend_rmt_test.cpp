@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include "IRrecv.h"
 #include "IRsend.h"
@@ -84,6 +86,14 @@ bool decodeFrames(const std::vector<RmtFrame> &frames,
   }
   IRrecv irrecv(kRmtTestPin, kBufSize);
   return irrecv.decode(results);
+}
+
+// Make a ready to use IRsend, & return it by value. e.g. As Tasmota does.
+IRsend makeIRsend(void) {
+  IRsend irsend(kRmtTestPin);
+  irsend.begin();
+  irsend.mark(100);
+  return irsend;
 }
 
 class TestRmtSend : public ::testing::Test {
@@ -271,4 +281,33 @@ TEST_F(TestRmtSend, MessagesHaveTheirMinimumLength) {
   ASSERT_EQ(2, frames.size());
   EXPECT_EQ(113778, frameUsecs(frames[0]));  // kRc5MinCommandLength
   EXPECT_EQ(113778, frameUsecs(frames[1]));
+}
+
+// Only one IRsend may own an RMT channel, so it mustn't be copied, but can be
+// moved, leaving the moved-from IRsend with nothing to send or release.
+TEST_F(TestRmtSend, MovesButDoesNotCopy) {
+  EXPECT_FALSE(std::is_copy_constructible<IRsend>::value);
+  EXPECT_FALSE(std::is_copy_assignable<IRsend>::value);
+  EXPECT_TRUE(std::is_move_constructible<IRsend>::value);
+  {
+    IRsend first(kRmtTestPin);
+    first.begin();
+    first.mark(100);
+    IRsend second(std::move(first));
+    first.flush();  // Has nothing left to send.
+    EXPECT_TRUE(frames.empty());
+    second.space(200);
+    second.flush();
+    ASSERT_EQ(1, frames.size());
+    EXPECT_EQ("m100s200", frameStr(frames[0]));
+  }
+  EXPECT_EQ(1, frames.size());  // Neither sent anything when destroyed.
+
+  frames.clear();
+  {
+    IRsend irsend = makeIRsend();
+    irsend.space(200);
+  }
+  ASSERT_EQ(1, frames.size());
+  EXPECT_EQ("m100s200", frameStr(frames[0]));
 }

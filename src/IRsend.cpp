@@ -87,17 +87,17 @@ void IRsend::begin() {
   chan_config.trans_queue_depth = 4;
   chan_config.flags.invert_out = (outputOn == LOW);
   rmt_copy_encoder_config_t encoder_config = {};
-  if (!_is_rmt_driver_installed) {
+  if (!_rmt.installed) {
     gpio_reset_pin((gpio_num_t)IRpin);
     // If any step fails, it's logged, and nothing is sent until begin() is
     // called again & succeeds.
-    _is_rmt_driver_installed =
-        _rmtCheck(rmt_new_tx_channel(&chan_config, &_rmt_tx_chan),
+    _rmt.installed =
+        _rmtCheck(rmt_new_tx_channel(&chan_config, &_rmt.channel),
                   "rmt_new_tx_channel") &&
-        _rmtCheck(rmt_new_copy_encoder(&encoder_config, &_rmt_copy_encoder),
+        _rmtCheck(rmt_new_copy_encoder(&encoder_config, &_rmt.encoder),
                   "rmt_new_copy_encoder") &&
-        _rmtCheck(rmt_enable(_rmt_tx_chan), "rmt_enable");
-    if (_is_rmt_driver_installed) {
+        _rmtCheck(rmt_enable(_rmt.channel), "rmt_enable");
+    if (_rmt.installed) {
       _rmt_carrier_duty = _dutycycle;
       _rmtApplyCarrier();
     } else {
@@ -116,7 +116,7 @@ void IRsend::begin() {
 void IRsend::end() {
   flush();
 #ifndef UNIT_TEST
-  if (_is_rmt_driver_installed) {
+  if (_rmt.installed) {
     _rmtRelease();
     gpio_reset_pin((gpio_num_t)IRpin);
     gpio_pullup_dis((gpio_num_t)IRpin);
@@ -1574,10 +1574,10 @@ bool IRsend::send(const decode_type_t type, const uint8_t *state,
 ///   send the signal as they are called.
 void IRsend::flush(void) {
 #if ENABLE_ESP32_RMT_USAGE
-  if (_rmt_symbols.empty()) return;
-  _rmtTransmit(_rmt_symbols.data(), _rmt_symbols.size());
-  _rmt_symbols.clear();
-  _rmt_half_symbol = false;
+  if (_rmt.symbols.empty()) return;
+  _rmtTransmit(_rmt.symbols.data(), _rmt.symbols.size());
+  _rmt.symbols.clear();
+  _rmt.half_symbol = false;
 #endif  // ENABLE_ESP32_RMT_USAGE
 }
 
@@ -1594,16 +1594,16 @@ void IRsend::_rmtQueue(uint32_t usec, const bool level) {
     const uint16_t duration = std::min(usec,
                                        static_cast<uint32_t>(kRmtMaxDuration));
     usec -= duration;
-    if (_rmt_half_symbol) {  // Fill the second half of the last symbol.
-      _rmt_symbols.back().duration1 = duration;
-      _rmt_symbols.back().level1 = level;
-      _rmt_half_symbol = false;
+    if (_rmt.half_symbol) {  // Fill the second half of the last symbol.
+      _rmt.symbols.back().duration1 = duration;
+      _rmt.symbols.back().level1 = level;
+      _rmt.half_symbol = false;
     } else {  // Start a new symbol. A 0 second half ends the transmission.
       rmt_symbol_word_t symbol = {};
       symbol.duration0 = duration;
       symbol.level0 = level;
-      _rmt_symbols.push_back(symbol);
-      _rmt_half_symbol = true;
+      _rmt.symbols.push_back(symbol);
+      _rmt.half_symbol = true;
     }
   }
 }
@@ -1614,7 +1614,7 @@ void IRsend::_rmtQueue(uint32_t usec, const bool level) {
 void IRsend::_rmtTransmit(const rmt_symbol_word_t *symbols,
                           const size_t count) {
 #ifndef UNIT_TEST
-  if (!_is_rmt_driver_installed) return;
+  if (!_rmt.installed) return;
   const size_t bytes = count * sizeof(rmt_symbol_word_t);
   // The driver reads the symbols while sending them, so they have to be in
   // internal RAM. A large buffer may have been put in PSRAM.
@@ -1635,9 +1635,9 @@ void IRsend::_rmtTransmit(const rmt_symbol_word_t *symbols,
   for (size_t i = 0; i < count; i++)
     usecs += symbols[i].duration0 + symbols[i].duration1;
   rmt_transmit_config_t config = {};  // Send it once. i.e. No looping.
-  if (!(_rmtCheck(rmt_transmit(_rmt_tx_chan, _rmt_copy_encoder, symbols,
+  if (!(_rmtCheck(rmt_transmit(_rmt.channel, _rmt.encoder, symbols,
                                bytes, &config), "rmt_transmit") &&
-        _rmtCheck(rmt_tx_wait_all_done(_rmt_tx_chan,
+        _rmtCheck(rmt_tx_wait_all_done(_rmt.channel,
                                        usecs / 1000 + kRmtTimeoutMarginMs),
                   "rmt_tx_wait_all_done")))
     _rmtRelease();  // Stops any transmission, so the copy can be freed.
@@ -1651,11 +1651,11 @@ void IRsend::_rmtTransmit(const rmt_symbol_word_t *symbols,
 /// Set the RMT channel's carrier to the current frequency & duty cycle.
 void IRsend::_rmtApplyCarrier(void) {
 #ifndef UNIT_TEST
-  if (!_is_rmt_driver_installed) return;
+  if (!_rmt.installed) return;
   rmt_carrier_config_t carrier_config = {};
   carrier_config.frequency_hz = _rmt_carrier_hz;
   carrier_config.duty_cycle = _rmt_carrier_duty / 100.0f;
-  if (!_rmtCheck(rmt_apply_carrier(_rmt_tx_chan, &carrier_config),
+  if (!_rmtCheck(rmt_apply_carrier(_rmt.channel, &carrier_config),
                  "rmt_apply_carrier"))
     _rmtRelease();
 #endif  // UNIT_TEST
@@ -1677,15 +1677,15 @@ bool IRsend::_rmtCheck(const esp_err_t result, const char *call) {
 /// Release the RMT channel & encoder. Nothing is sent until begin() is
 /// called again & succeeds.
 void IRsend::_rmtRelease(void) {
-  _is_rmt_driver_installed = false;
-  if (_rmt_tx_chan != NULL) {
-    rmt_disable(_rmt_tx_chan);  // Fails harmlessly if it wasn't enabled.
-    rmt_del_channel(_rmt_tx_chan);
-    _rmt_tx_chan = NULL;
+  _rmt.installed = false;
+  if (_rmt.channel != NULL) {
+    rmt_disable(_rmt.channel);  // Fails harmlessly if it wasn't enabled.
+    rmt_del_channel(_rmt.channel);
+    _rmt.channel = NULL;
   }
-  if (_rmt_copy_encoder != NULL) {
-    rmt_del_encoder(_rmt_copy_encoder);
-    _rmt_copy_encoder = NULL;
+  if (_rmt.encoder != NULL) {
+    rmt_del_encoder(_rmt.encoder);
+    _rmt.encoder = NULL;
   }
 }
 #endif  // UNIT_TEST

@@ -13,6 +13,9 @@
 #ifdef UNIT_TEST
 #include <cmath>
 #endif
+#ifdef SWIGLIB
+#include <vector>
+#endif  // SWIGLIB
 #include "IRtimer.h"
 #if ENABLE_ESP32_RMT_USAGE
 #include <vector>
@@ -35,6 +38,10 @@ const uint16_t kRmtMaxDuration = 0x7FFF;
 // next transmission starts only lengthens an already long gap.
 const uint32_t kRmtFlushGap = 10000;
 #endif  // ENABLE_ESP32_RMT_USAGE
+
+#ifdef SWIGLIB
+std::vector<int> timingList;
+#endif  // SWIGLIB
 
 /// Constructor for an IRsend object.
 /// @param[in] IRsendPin Which GPIO pin to use when sending an IR command.
@@ -243,6 +250,10 @@ uint16_t IRsend::mark(uint16_t usec) {
   // Queue it for the RMT hardware to send. See flush().
   _rmtQueue(usec, 1);
   return (static_cast<uint64_t>(_rmt_carrier_hz) * usec) / 1000000UL;
+#elif defined(SWIGLIB)
+  // std::cout << usec << " ";
+  timingList.push_back(usec);
+  return 1;
 #else  // The bit-banging approach.
   // Handle the simple case of no required frequency modulation.
   if (!modulation || _dutycycle >= 100) {
@@ -291,8 +302,13 @@ void IRsend::space(uint32_t time) {
 #else
   ledOff();
   if (time == 0) return;
+#ifdef SWIGLIB
+  // std::cout << time << " ";
+  timingList.push_back(time);
+#else  // SWIGLIB
   _delayMicroseconds(time);
-#endif
+#endif  // SWIGLIB
+#endif  // ENABLE_ESP32_RMT_USAGE
 }
 
 /// Calculate & set any offsets to account for execution times during sending.

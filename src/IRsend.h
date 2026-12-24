@@ -6,6 +6,9 @@
 
 #define __STDC_LIMIT_MACROS
 #include <stdint.h>
+#ifdef SWIGLIB
+#include <vector>
+#endif  // SWIGLIB
 #include "IRremoteESP8266.h"
 #include "IRtimer.h"
 #if ENABLE_ESP32_RMT_USAGE
@@ -48,8 +51,14 @@ typedef struct rmt_encoder_t *rmt_encoder_handle_t;
 
 #if TEST || UNIT_TEST
 #define VIRTUAL virtual
+#ifdef SWIGLIB
+#define VIRTUALMS
+#else  // SWIGLIB
+#define VIRTUALMS virtual
+#endif  // SWIGLIB
 #else
 #define VIRTUAL
+#define VIRTUALMS
 #endif
 
 #if ENABLE_ESP32_RMT_USAGE
@@ -113,6 +122,11 @@ const uint32_t kDefaultMessageGap = 100000;
 /// Placeholder for missing sensor temp value
 /// @note Not using "-1" as it may be a valid external temp
 const float kNoTempValue = -100.0;
+
+#ifdef SWIGLIB
+// Global
+extern std::vector<int> timingList;
+#endif  // SWIGLIB
 
 /// Enumerators and Structures for the Common A/C API.
 namespace stdAc {
@@ -311,6 +325,7 @@ enum toshiba_ac_remote_model_t {
   // many remote models such as WA-TH03A, WA-TH04A etc.
 };
 
+#ifndef SWIG
 // Classes
 
 /// Class for sending all basic IR protocols.
@@ -338,8 +353,8 @@ class IRsend {
   void flush(void);
   void enableIROut(uint32_t freq, uint8_t duty = kDutyDefault);
   VIRTUAL void _delayMicroseconds(uint32_t usec);
-  VIRTUAL uint16_t mark(uint16_t usec);
-  VIRTUAL void space(uint32_t usec);
+  VIRTUALMS uint16_t mark(uint16_t usec);
+  VIRTUALMS void space(uint32_t usec);
   int8_t calibrate(uint16_t hz = 38000U);
   void sendRaw(const uint16_t buf[], const uint16_t len, const uint16_t hz);
   void sendData(uint16_t onemark, uint32_t onespace, uint16_t zeromark,
@@ -1059,5 +1074,5 @@ class IRsendTimer {
   IRtimer _timer;  ///< Times the signal as it is sent.
 #endif  // ENABLE_ESP32_RMT_USAGE
 };
-
+#endif  // SWIG
 #endif  // IRSEND_H_
